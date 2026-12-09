@@ -1,65 +1,61 @@
 # Snapshot Sync
 
-面向 **Obsidian** 的跨平台内容寻址快照同步插件（支持桌面端、Android 与 iOS），基于纯 TypeScript + WebCrypto + Obsidian `requestUrl` 实现，支持 **S3 兼容对象存储** 与 **WebDAV** 双后端。
+面向 **Obsidian** 的跨平台快照同步插件（支持桌面端、Android、iOS），支持 **S3 兼容存储**（Cloudflare R2、MinIO、阿里云 OSS、Backblaze B2 等）与 **WebDAV**，提供可选端到端加密、三路合并与冲突历史备份。
 
-## 设计致谢与参考
+> 同步架构设计参考自开源项目 **[思源笔记（SiYuan）](https://github.com/siyuan-note/siyuan)** 的同步组件 **[siyuan-note/dejavu](https://github.com/siyuan-note/dejavu)**。
 
-本插件的核心同步架构明确参考了 **[思源笔记（SiYuan）](https://github.com/siyuan-note/siyuan)** 开源的数据快照与同步组件 **[siyuan-note/dejavu](https://github.com/siyuan-note/dejavu)**，并针对 Obsidian 插件生态与移动端 WebView 运行环境以纯 TypeScript 重新实现了一套轻量的 Obsidian 原生同步协议：
+---
 
-- 内容寻址快照仓库（`refs/latest` → `indexes/<sha256>` → `objects/<2位>/<62位>`）
-- 无锁云端指针预检（Preflight）与 `lock-sync` 分布式租约锁（带心跳续租）
-- 先传不可变对象、最后原子切换 `refs/latest`（S3 支持 `If-Match`/`If-None-Match` 条件写，WebDAV 走写前校验 + 写后回读校验）
-- 基于 `Base / Local / Cloud` 的三路合并、落盘前本地改动复核（Recheck）以及冲突旧版本强制归档至历史目录
+## 快速开始
 
-感谢思源团队开源的优秀同步设计思路。
-
-## 核心特性
-
-- **双云端后端**：轻量自实现 AWS SigV4（支持 Cloudflare R2、MinIO、Garage、阿里云 OSS、Backblaze B2 等，支持 Path-Style）与标准 WebDAV（干净的 `application/xml` 请求头与 `Depth: 1` 列举），零重型 SDK、无 CORS 问题。
-- **可选端到端加密**：
-  - 开启时使用 WebCrypto `PBKDF2 + AES-256-GCM` 端到端加密 + `deflate` 压缩（`SS1` 信封格式），口令仅存本地。
-  - 关闭时采用仅分块压缩模式（`SS0` 信封格式），程序严格拦截加密与明文仓库混用。
-- **固定分块与大文件保护**：默认 `1 MB` 分块去重传输，支持并发控制与单文件大小上限跳过（且不会误删云端已被跳过的超大文件）。
-- **独立本地基线**：本地同步状态保存于 `.obsidian/plugins/snapshot-sync/sync-state.json`（强排除出同步），不依赖易失的浏览器 IndexedDB，移动库路径也不会导致删文件复活。
-- **Obsidian 事件驱动同步**：支持编辑静默防抖 + 最长等待兜底、启动拉取、切回窗口无锁预检、退出前冲刷，并内置自写抑制避免循环触发。
-- **安全护栏与云端 GC**：首次双端非空合并或单次批量删除超阈值时弹出确认窗口；设置页支持手动执行云端垃圾回收（保留最近 `N` 个快照并清理孤儿分块）。
-
-## 云端仓库结构
-
-```text
-<prefix>/
-├─ lock-sync               # 云端同步租约锁（TTL 65s，每 30s 续租）
-├─ refs/
-│  └─ latest               # 当前最新快照 ID（64 位 SHA-256）
-├─ indexes/
-│  └─ <snapshot-sha256>    # 快照文件清单（加密或压缩存储）
-└─ objects/
-   └─ <前2位>/
-      └─ <后62位>           # 不可变文件分块对象（SS1 加密 / SS0 压缩）
-```
-
-## 构建与安装
-
-### 从源码构建
+### 1. 构建与安装
 
 ```bash
 npm install
 npm run build
 ```
 
-构建完成后会在项目根目录生成 `main.js`。
-
-### 安装到 Obsidian
-
-将以下 3 个文件复制到你的 Vault 目录 `<Vault>/.obsidian/plugins/snapshot-sync/` 下，然后在 Obsidian 设置 → 第三方插件中启用 **Snapshot Sync**：
+将根目录生成的以下 3 个文件复制到你的 Vault 目录 `<Vault>/.obsidian/plugins/snapshot-sync/`：
 
 - `main.js`
 - `manifest.json`
 - `styles.css`
 
-## 使用说明
+随后在 Obsidian **设置 → 第三方插件** 中启用 **Snapshot Sync**。
 
-1. **配置后端**：在设置页选择 S3 兼容存储或 WebDAV，填写连接参数后先点击 **测试连接** 验证连通性。
-2. **加密口令**：若开启「启用端到端加密」，**请务必妥善备份口令**——口令不会上传云端，一旦丢失，云端加密数据将永久无法恢复；所有同步设备需填写完全一致的口令。
-3. **忽略规则**：插件始终自动排除 `workspace*.json`、本插件本地状态、`.trash/`、`.git/` 与历史备份目录；可在仓库根目录创建 `.syncignore`（gitignore 风格）添加自定义排除规则。
-4. **云端清理（GC）**：内容寻址仓库会保留历史快照以便回溯，定期在设置页点击 **立即清理云端存储** 即可按保留数量清理旧快照与孤儿分块。
+### 2. 配置云端存储
+
+打开插件设置页：
+
+1. 选择后端（**S3 兼容存储** 或 **WebDAV**）并填写连接信息：
+   - **S3**：填写 Endpoint、Region、Bucket、Access Key ID、Secret Access Key（R2 / MinIO 等自建或兼容服务建议开启「强制 Path-Style」）。
+   - **WebDAV**：填写服务地址、用户名、密码（或应用密码）及可选目录前缀。
+2. 点击 **测试连接**，确认提示连接成功。
+
+### 3. 设置加密模式（重要）
+
+- **开启端到端加密（默认）**：输入加密口令，所有数据在本地通过 `AES-256-GCM` 加密后再上传。
+  - ⚠️ **口令仅保存在本机，不会上传云端。请务必妥善备份，一旦丢失，云端数据将永久无法解密恢复。**
+  - 多台设备必须填写完全一致的口令。
+- **关闭端到端加密**：仅分块压缩后上传，无忘口令丢失数据的风险，但云端持有者可还原内容。
+- 注意：同一云端路径不可混用加密与不加密模式，插件会自动拦截提示。
+
+### 4. 开启同步与日常使用
+
+- 打开设置页顶部的 **启用自动同步** 即可：
+  - 编辑停止后自动防抖同步（默认 20 秒静默 / 最长 3 分钟兜底）；
+  - 启动自动拉取、切回窗口自动无锁检查云端更新、退出前冲刷未同步修改；
+  - 也可随时点击左侧 Ribbon 图标、状态栏或通过命令面板执行 **立即同步**。
+- **忽略文件**：自动排除 `workspace*.json`、本插件本地状态、`.trash/`、`.git/` 与历史目录；如需自定义排除，在 Vault 根目录新建 `.syncignore`（gitignore 语法）。
+- **冲突保护**：双端同时修改时，旧版本会自动归档至 `.sync-history/`（默认同时在原路径旁生成 `.conflict` 副本），不会静默覆盖。
+- **清理云端空间**：定期在设置页点击 **立即清理云端存储**，可保留最近 N 个历史快照并清理孤儿分块。
+
+---
+
+## 工作原理与设计参考
+
+本插件的核心同步机制参考了 **[思源笔记（SiYuan）](https://github.com/siyuan-note/siyuan)** 的 **[dejavu](https://github.com/siyuan-note/dejavu)** 引擎，并以纯 TypeScript + WebCrypto + Obsidian `requestUrl` 针对 Obsidian 生态做了轻量化重实现：
+
+- **内容寻址仓库**：云端仅维护 `refs/latest`、`indexes/<sha256>`、`objects/<2位>/<62位>`（默认 `1 MB` 固定分块 + `deflate` 压缩）与 `lock-sync`。
+- **并发与中断安全**：无变更时无锁预检直接退出；有变更时先获取租约锁并上传不可变分块，最后原子更新 `refs/latest`（S3 走 `If-Match`/`If-None-Match` 条件写，WebDAV 走写前校验 + 写后回读校验）。
+- **可靠基线与三路合并**：本地同步基线保存在 `.obsidian/plugins/snapshot-sync/sync-state.json`（不依赖易失的 IndexedDB），每次同步按 `Base / Local / Cloud` 三路比对并在落盘前复核编辑期间的新改动。

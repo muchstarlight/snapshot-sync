@@ -102,7 +102,7 @@ export class SnapshotSyncSettingTab extends PluginSettingTab {
     this.number("分块大小（字节）", "默认 1048576（1 MB）。所有设备请保持一致。", "chunkSizeBytes", 1);
     this.number("单文件大小上限（MB）", "超过此大小的附件将跳过同步；填 0 表示不限制。", "maxFileSizeMB", 0, false);
     this.number("并发传输数", "同时上传或下载的最大分块数（移动端建议设为 1~3）。", "concurrency", 1);
-    this.toggle("同步 .obsidian 配置目录", "同步主题、样式片段及其他插件配置（始终自动排除 workspace*.json 和本插件本地状态）。", "syncObsidianConfig");
+    this.toggle(`同步 ${this.app.vault.configDir} 配置目录`, "同步主题、样式片段及其他插件配置（始终自动排除 workspace*.json 和本插件本地状态）。", "syncObsidianConfig");
     this.toggle("生成冲突副本", "发生双端同时修改冲突时，除归档到历史目录外，还在原目录旁生成 .conflict 副本提醒。", "generateConflictCopy");
     new Setting(containerEl)
       .setName("历史备份目录")
@@ -183,12 +183,12 @@ export class SnapshotSyncSettingTab extends PluginSettingTab {
       this.text(container, "端到端加密口令", settings.passphrase, value => { settings.passphrase = value; }, true, "请输入强口令并务必妥善备份");
       const warning = container.createDiv({ cls: "snapshot-sync-warning" });
       warning.createEl("strong", { text: "重要安全提示：请务必妥善保存加密口令！" });
-      warning.createEl("div", {
+      warning.createDiv({
         text: "该口令仅保存在本机，不会上传到云端服务器。一旦丢失或遗忘口令，云端所有已加密的快照与笔记数据将永久无法解密恢复，任何人都无法找回。建议立即备份至密码管理器，并确保所有同步设备填写完全一致的口令。",
       });
     } else {
       const info = container.createDiv({ cls: "snapshot-sync-info" });
-      info.createEl("div", {
+      info.createDiv({
         text: "当前为不加密模式（仅分块压缩）：无忘记口令导致数据不可恢复的风险，但拥有云端存储访问权限的服务商或账号持有者可还原笔记内容。注意：请勿将不加密模式指向已加密的云端仓库路径。",
       });
     }

@@ -4,12 +4,6 @@ export function normalizePath(path: string): string {
   return path.replace(/\\/g, "/").replace(/\/{2,}/g, "/").replace(/^\/|\/$/g, "");
 }
 
-const excludedPaths = new Set([
-  ".obsidian/plugins/cas-snapshot-sync/sync-state.json",
-  ".obsidian/plugins/snapshot-sync/sync-state.json",
-  ".obsidian/workspace.json",
-  ".obsidian/workspace-mobile.json",
-]);
 const excludedNames = new Set([".trash", ".git", ".DS_Store", "Thumbs.db", "desktop.ini"]);
 
 interface IgnoreRule {
@@ -49,11 +43,20 @@ function parseRules(text: string): IgnoreRule[] {
 }
 
 export class PathFilter {
+  private readonly configDir: string;
+  private readonly excludedPaths: Set<string>;
   private readonly historyDir: string;
   private readonly syncObsidianConfig: boolean;
   private readonly rules: IgnoreRule[];
 
-  constructor(settings: Pick<PluginSettings, "historyDir" | "syncObsidianConfig">, syncIgnoreText = "") {
+  constructor(settings: Pick<PluginSettings, "historyDir" | "syncObsidianConfig">, syncIgnoreText = "", configDir = "") {
+    this.configDir = normalizePath(configDir);
+    this.excludedPaths = new Set(this.configDir ? [
+      `${this.configDir}/plugins/cas-snapshot-sync/sync-state.json`,
+      `${this.configDir}/plugins/snapshot-sync/sync-state.json`,
+      `${this.configDir}/workspace.json`,
+      `${this.configDir}/workspace-mobile.json`,
+    ] : []);
     this.historyDir = normalizePath(settings.historyDir);
     this.syncObsidianConfig = settings.syncObsidianConfig;
     this.rules = parseRules(syncIgnoreText);
@@ -71,12 +74,13 @@ export class PathFilter {
   shouldIgnore(relPath: string): boolean {
     const path = normalizePath(relPath);
     const segments = path.split("/");
-    if (excludedPaths.has(path) || segments.some(segment => excludedNames.has(segment) || segment.endsWith(".tmp"))) {
+    if (this.excludedPaths.has(path) || segments.some(segment => excludedNames.has(segment) || segment.endsWith(".tmp"))) {
       return true;
     }
     if (this.historyDir && (path === this.historyDir || path.startsWith(`${this.historyDir}/`))) return true;
-    if (!this.syncObsidianConfig && path !== ".syncignore" && segments.some(segment => segment.startsWith("."))) {
-      return true;
+    if (!this.syncObsidianConfig) {
+      if (this.configDir && (path === this.configDir || path.startsWith(`${this.configDir}/`))) return true;
+      if (path !== ".syncignore" && segments.some(segment => segment.startsWith("."))) return true;
     }
 
     const target = /[/\\]$/.test(relPath) ? `${path}/` : path;

@@ -33,7 +33,10 @@ export default class SnapshotSyncPlugin extends Plugin {
   private unloaded = false;
 
   async onload(): Promise<void> {
-    const saved: Partial<PluginSettings> | null = await this.loadData();
+    const rawSaved: unknown = await this.loadData();
+    const saved = (typeof rawSaved === "object" && rawSaved !== null && !Array.isArray(rawSaved))
+      ? rawSaved as Partial<PluginSettings>
+      : null;
     this.settings = {
       ...DEFAULT_SETTINGS, ...saved,
       enableEncryption: saved?.enableEncryption ?? (saved?.passphrase?.trim() ? true : DEFAULT_SETTINGS.enableEncryption),
@@ -41,7 +44,7 @@ export default class SnapshotSyncPlugin extends Plugin {
       webdav: { ...DEFAULT_SETTINGS.webdav, ...saved?.webdav },
     };
     this.vaultIO = new VaultIO(this.app.vault);
-    this.pathFilter = new PathFilter(this.settings);
+    this.pathFilter = new PathFilter(this.settings, "", this.app.vault.configDir);
     this.ribbon = this.addRibbonIcon("refresh-cw", "立即同步", () => void this.runSync(true));
     if (!Platform.isMobile) {
       this.statusBar = this.addStatusBarItem();

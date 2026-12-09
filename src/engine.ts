@@ -124,13 +124,33 @@ export class SyncEngine {
       if (error instanceof CryptoKeyMismatchError) throw new Error("加密口令与云端仓库不匹配，请检查口令是否正确");
       throw error;
     }
-    const index: SnapshotIndex | null = JSON.parse(decoder.decode(plain));
-    if (!index || index.version !== 1 || typeof index.id !== "string" || !hashPattern.test(index.id) ||
-      indexKey(index.id) !== path || !Number.isFinite(index.createdAt) || !Array.isArray(index.files) ||
-      !index.files.every(file => isFileRecord(file) && hashPattern.test(file.hash) &&
-        file.chunks.every(hash => hashPattern.test(hash))) || new Set(index.files.map(file => file.path)).size !== index.files.length) {
+    const parsed: unknown = JSON.parse(decoder.decode(plain));
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
       throw new Error(`云端快照索引格式无效：${path}`);
     }
+    const candidate = parsed as Record<string, unknown>;
+    if (candidate.version !== 1 || typeof candidate.id !== "string" || !hashPattern.test(candidate.id) ||
+      indexKey(candidate.id) !== path || typeof candidate.createdAt !== "number" || !Number.isFinite(candidate.createdAt) ||
+      (candidate.parentId !== null && typeof candidate.parentId !== "string") ||
+      typeof candidate.deviceId !== "string" || typeof candidate.keyVerify !== "string" ||
+      !Array.isArray(candidate.files) ||
+      !candidate.files.every(file => isFileRecord(file) && hashPattern.test(file.hash) &&
+        file.chunks.every(hash => hashPattern.test(hash)))) {
+      throw new Error(`云端快照索引格式无效：${path}`);
+    }
+    const files = candidate.files as FileRecord[];
+    if (new Set(files.map(file => file.path)).size !== files.length) {
+      throw new Error(`云端快照索引格式无效：${path}`);
+    }
+    const index: SnapshotIndex = {
+      version: 1,
+      id: candidate.id,
+      parentId: candidate.parentId,
+      createdAt: candidate.createdAt,
+      deviceId: candidate.deviceId,
+      keyVerify: candidate.keyVerify,
+      files,
+    };
     if (!await verifyKeyToken(key, index.keyVerify)) {
       throw new Error(key ? "加密口令与云端仓库不匹配，请检查口令是否正确" : "云端仓库加密校验失败，请检查「启用端到端加密」设置");
     }

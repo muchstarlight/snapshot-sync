@@ -1,6 +1,6 @@
 {
   "name": "cas-snapshot-sync",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Content-addressed encrypted snapshot sync for Obsidian over S3 and WebDAV",
   "license": "MIT",
   "main": "main.js",

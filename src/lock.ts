@@ -34,9 +34,17 @@ function sameLease(a: CloudLockRecord, b: CloudLockRecord): boolean {
   return a.deviceId === b.deviceId && a.leaseId === b.leaseId;
 }
 
+function isLockRecord(value: unknown): value is CloudLockRecord {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+  const candidate = value as Record<string, unknown>;
+  return typeof candidate.deviceId === "string" && !!candidate.deviceId &&
+    typeof candidate.leaseId === "string" && !!candidate.leaseId &&
+    typeof candidate.updatedAt === "number" && Number.isFinite(candidate.updatedAt);
+}
+
 export class CloudLockManager {
   private lease?: CloudLockRecord;
-  private timer?: ReturnType<typeof globalThis.setInterval>;
+  private timer?: number;
   private renewal?: Promise<void>;
   private acquiring = false;
   private releasing = false;
@@ -46,12 +54,11 @@ export class CloudLockManager {
   private async readLock(): Promise<CloudLock | undefined> {
     try {
       const { data, etag } = await this.backend.getObject(lockKey);
-      const record: CloudLockRecord | null = JSON.parse(decoder.decode(data));
-      if (!record || typeof record.deviceId !== "string" || !record.deviceId ||
-        typeof record.leaseId !== "string" || !record.leaseId || !Number.isFinite(record.updatedAt)) {
+      const parsed: unknown = JSON.parse(decoder.decode(data));
+      if (!isLockRecord(parsed)) {
         throw new Error("Invalid cloud sync lock record");
       }
-      return { record, etag };
+      return { record: parsed, etag };
     } catch (error) {
       if (error instanceof CloudNotFoundError) return undefined;
       throw error;
@@ -84,7 +91,7 @@ export class CloudLockManager {
     this.acquiring = true;
     try {
       for (let attempt = 0; attempt <= acquireRetries; attempt++) {
-        if (attempt > 0) await new Promise<void>(resolve => globalThis.setTimeout(resolve, acquireBackoffMs));
+        if (attempt > 0) await new Promise<void>(resolve => window.setTimeout(resolve, acquireBackoffMs));
         const current = await this.readLock();
         if (current && current.record.deviceId !== deviceId && !isExpired(current.record)) continue;
         const lease = { deviceId, leaseId: randomHex(12), updatedAt: Date.now() };
@@ -96,7 +103,7 @@ export class CloudLockManager {
         }
         if (isExpired(lease)) continue;
         this.lease = lease;
-        this.timer = globalThis.setInterval(() => this.renewInBackground(), RENEW_INTERVAL_MS);
+        this.timer = window.setInterval(() => this.renewInBackground(), RENEW_INTERVAL_MS);
         return;
       }
       throw new CloudSyncChangedError("无法获取云端同步锁（其他设备可能正在同步，请稍后重试）");
@@ -130,7 +137,7 @@ export class CloudLockManager {
   }
 
   private stopHeartbeat(): void {
-    if (this.timer !== undefined) globalThis.clearInterval(this.timer);
+    if (this.timer !== undefined) window.clearInterval(this.timer);
     this.timer = undefined;
   }
 

@@ -223,7 +223,7 @@ export class HistoryModal extends Modal {
     if (this.confirmRollback) {
       const warn = this.bodyEl.createDiv({ cls: "snapshot-sync-warning" });
       warn.createEl("strong", { text: `确认将本地库回退到 ${formatTime(snapshot.createdAt)}？` });
-      warn.createEl("div", {
+      warn.createDiv({
         text: "本地所有将被覆盖或删除的文件都会先自动备份到历史目录；回退仅修改本地文件，核对无误后再手动或自动同步即可推送到云端。",
       });
     }

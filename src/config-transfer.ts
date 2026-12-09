@@ -179,11 +179,10 @@ export interface SaveConfigResult {
 function triggerBrowserDownload(filename: string, bytes: Uint8Array): void {
   const blob = new Blob([toArrayBuffer(bytes)], { type: "application/zip" });
   const url = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = filename;
-  link.style.display = "none";
-  document.body.appendChild(link);
+  const link = document.body.createEl("a", {
+    cls: "snapshot-sync-hidden",
+    attr: { href: url, download: filename },
+  });
   link.click();
   link.remove();
   window.setTimeout(() => URL.revokeObjectURL(url), 5000);
@@ -246,10 +245,10 @@ export async function saveConfigZip(
 
 export function pickConfigFile(): Promise<{ filename: string; bytes: Uint8Array } | null> {
   return new Promise((resolve, reject) => {
-    const input = document.createElement("input");
-    input.type = "file";
-    input.accept = ".zip,.json,application/zip,application/json";
-    input.style.display = "none";
+    const input = document.body.createEl("input", {
+      cls: "snapshot-sync-hidden",
+      attr: { type: "file", accept: ".zip,.json,application/zip,application/json" },
+    });
 
     let settled = false;
     const cleanup = () => {
@@ -281,13 +280,12 @@ export function pickConfigFile(): Promise<{ filename: string; bytes: Uint8Array 
         if (!settled) {
           settled = true;
           cleanup();
-          reject(error);
+          reject(error instanceof Error ? error : new Error(String(error)));
         }
       }
     };
     input.oncancel = () => finish(null);
 
-    document.body.appendChild(input);
     window.addEventListener("focus", onWindowFocus, { once: true });
     input.click();
   });

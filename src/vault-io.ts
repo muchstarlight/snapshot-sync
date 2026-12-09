@@ -3,8 +3,6 @@ import { randomHex, sha256Hex, toArrayBuffer } from "./crypto";
 import { normalizePath, PathFilter } from "./ignore";
 import type { FileRecord, LocalSyncState, PluginSettings, StatCacheEntry } from "./types";
 
-export const STATE_PATH = ".obsidian/plugins/cas-snapshot-sync/sync-state.json";
-
 function parentPath(path: string): string {
   return path.slice(0, Math.max(0, path.lastIndexOf("/")));
 }
@@ -68,14 +66,18 @@ async function* hashChunks(data: Uint8Array, chunkSizeBytes: number) {
 
 export class VaultIO {
   private readonly adapter: Vault["adapter"];
+  private readonly configDir: string;
+  private readonly statePath: string;
 
   constructor(vault: Vault) {
     this.adapter = vault.adapter;
+    this.configDir = normalizePath(vault.configDir);
+    this.statePath = normalizePath(`${this.configDir}/plugins/cas-snapshot-sync/sync-state.json`);
   }
 
   async loadState(): Promise<LocalSyncState> {
-    if (await this.adapter.exists(STATE_PATH)) {
-      const text = await this.adapter.read(STATE_PATH);
+    if (await this.adapter.exists(this.statePath)) {
+      const text = await this.adapter.read(this.statePath);
       try {
         const parsed: unknown = JSON.parse(text);
         if (isLocalState(parsed)) return parsed;
@@ -87,14 +89,14 @@ export class VaultIO {
   }
 
   async saveState(state: LocalSyncState, suppress?: (path: string) => void): Promise<void> {
-    await this.ensureDirectory(parentPath(STATE_PATH));
-    suppress?.(STATE_PATH);
-    await this.adapter.write(STATE_PATH, JSON.stringify(state));
+    await this.ensureDirectory(parentPath(this.statePath));
+    suppress?.(this.statePath);
+    await this.adapter.write(this.statePath, JSON.stringify(state));
   }
 
   async loadPathFilter(settings: PluginSettings): Promise<PathFilter> {
     const text = await this.adapter.exists(".syncignore") ? await this.adapter.read(".syncignore") : "";
-    return new PathFilter(settings, text);
+    return new PathFilter(settings, text, this.configDir);
   }
 
   async scanVault(settings: PluginSettings, statCache: Record<string, StatCacheEntry>): Promise<{
@@ -106,7 +108,7 @@ export class VaultIO {
     const filter = await this.loadPathFilter(settings);
     const files: FileRecord[] = [];
     const skippedLarge: string[] = [];
-    const nextStatCache: Record<string, StatCacheEntry> = Object.create(null);
+    const nextStatCache: Record<string, StatCacheEntry> = {};
     const directories = [""];
     for (const dir of directories) {
       const listing = await this.adapter.list(dir);
@@ -166,7 +168,7 @@ export class VaultIO {
 
   async deleteFile(path: string, suppress?: (path: string) => void): Promise<void> {
     if (await this.adapter.exists(path)) await this.adapter.remove(path);
-    for (let dir = parentPath(path); dir && dir !== ".obsidian"; dir = parentPath(dir)) {
+    for (let dir = parentPath(path); dir && dir !== this.configDir; dir = parentPath(dir)) {
       try {
         const listing = await this.adapter.list(dir);
         if (listing.files.length || listing.folders.length) break;

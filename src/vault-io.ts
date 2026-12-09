@@ -3,7 +3,7 @@ import { randomHex, sha256Hex, toArrayBuffer } from "./crypto";
 import { normalizePath, PathFilter } from "./ignore";
 import type { FileRecord, LocalSyncState, PluginSettings, StatCacheEntry } from "./types";
 
-export const STATE_PATH = ".obsidian/plugins/snapshot-sync/sync-state.json";
+export const STATE_PATH = ".obsidian/plugins/cas-snapshot-sync/sync-state.json";
 
 function parentPath(path: string): string {
   return path.slice(0, Math.max(0, path.lastIndexOf("/")));

@@ -5,6 +5,7 @@ export function normalizePath(path: string): string {
 }
 
 const excludedPaths = new Set([
+  ".obsidian/plugins/cas-snapshot-sync/sync-state.json",
   ".obsidian/plugins/snapshot-sync/sync-state.json",
   ".obsidian/workspace.json",
   ".obsidian/workspace-mobile.json",

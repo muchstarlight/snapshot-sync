@@ -1,4 +1,4 @@
-# Snapshot Sync
+# CAS Snapshot Sync
 
 一个简单、可靠的 **Obsidian 多端同步插件**（支持 Windows、macOS、Linux、Android、iOS）。你可以把笔记同步到自己的 **S3 存储**（如 Cloudflare R2、阿里云 OSS、MinIO、Backblaze B2）或 **WebDAV 网盘/NAS**，支持可选端到端加密，并自动保留冲突历史以防数据丢失。
 
@@ -11,14 +11,14 @@
 ### 方式一：在 Obsidian 插件市场直接安装（上架后最推荐）
 
 1. 打开 Obsidian **设置 → 第三方插件**（如提示「安全模式」，请先关闭）。
-2. 点击 **浏览**，搜索 **Snapshot Sync**。
+2. 点击 **浏览**，搜索 **CAS Snapshot Sync**。
 3. 点击 **安装**，完成后点击 **启用**。
 
 ### 方式二：通过 BRAT 插件一键安装（上架审核前推荐）
 
 1. 在 Obsidian 插件市场搜索并安装 **BRAT** 插件。
 2. 打开 BRAT 设置 → 点击 **Add Beta plugin** → 粘贴本项目的 GitHub 仓库地址。
-3. 回到 **第三方插件** 列表启用 **Snapshot Sync**。
+3. 回到 **第三方插件** 列表启用 **CAS Snapshot Sync**。
 
 ### 方式三：手动下载安装（只需 3 个文件）
 
@@ -27,14 +27,14 @@
    - `manifest.json`
    - `styles.css`
 2. 打开你的笔记库文件夹，进入 `.obsidian/plugins/`（如果看不到 `.obsidian`，请先在系统文件管理器中开启「显示隐藏文件」）。
-3. 在里面新建一个名为 `snapshot-sync` 的文件夹，把刚才下载的 3 个文件放进去。
-4. 重启 Obsidian，在 **设置 → 第三方插件** 中启用 **Snapshot Sync**。
+3. 在里面新建一个名为 `cas-snapshot-sync` 的文件夹，把刚才下载的 3 个文件放进去。
+4. 重启 Obsidian，在 **设置 → 第三方插件** 中启用 **CAS Snapshot Sync**。
 
 ---
 
 ## 3 步开始同步
 
-打开 Obsidian **设置 → Snapshot Sync**：
+打开 Obsidian **设置 → CAS Snapshot Sync**：
 
 ### 第 1 步：填写你的云端账号并测试连接
 
@@ -81,7 +81,7 @@
 
 - 云端以内容寻址方式存储分块与快照（`refs/latest`、`indexes/`、`objects/`、`lock-sync`）；
 - 无变更时通过无锁指针预检直接结束；有变更时持云端租约锁上传不可变分块，并按 `Base / Local / Cloud` 三路合并后原子更新快照指针；
-- 本地同步状态独立保存在 `.obsidian/plugins/snapshot-sync/sync-state.json`，避免依赖易失缓存导致已删文件复活。
+- 本地同步状态独立保存在 `.obsidian/plugins/cas-snapshot-sync/sync-state.json`，避免依赖易失缓存导致已删文件复活。
 
 <details>
 <summary>开发者：从源码构建与发版</summary>

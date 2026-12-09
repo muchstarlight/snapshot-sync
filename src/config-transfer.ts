@@ -124,7 +124,7 @@ export function parseConfigFile(filename: string, bytes: Uint8Array): PluginSett
   } else if (isRecord(parsed.s3) || isRecord(parsed.webdav)) {
     raw = parsed;
   } else {
-    throw new Error("不是有效的 Snapshot Sync 配置文件");
+    throw new Error("不是有效的 CAS Snapshot Sync 配置文件");
   }
 
   const backend: BackendType = raw.backend === "webdav" ? "webdav" : "s3";

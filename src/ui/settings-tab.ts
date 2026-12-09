@@ -75,9 +75,9 @@ export class SnapshotSyncSettingTab extends PluginSettingTab {
           button.setDisabled(true);
           try {
             await createBackend(settings).checkConnectivity();
-            new Notice("Snapshot Sync：云端存储连接成功");
+            new Notice("CAS Snapshot Sync：云端存储连接成功");
           } catch (error) {
-            new Notice(`Snapshot Sync 连接失败：${error instanceof Error ? error.message : String(error)}`);
+            new Notice(`CAS Snapshot Sync 连接失败：${error instanceof Error ? error.message : String(error)}`);
           } finally {
             button.setDisabled(false);
           }

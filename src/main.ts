@@ -1,0 +1,259 @@
+import { Notice, Platform, Plugin, TFolder, type TAbstractFile } from "obsidian";
+import { SyncCancelledError, SyncEngine, type SyncHooks } from "./engine";
+import { normalizePath, PathFilter } from "./ignore";
+import { CloudSyncChangedError } from "./lock";
+import { DEFAULT_SETTINGS, type PluginSettings, type SyncStatus } from "./types";
+import { SyncConfirmModal } from "./ui/confirm-modal";
+import { SnapshotSyncSettingTab } from "./ui/settings-tab";
+import { VaultIO } from "./vault-io";
+
+const statusLabels: Record<SyncStatus, string> = {
+  idle: "已同步", syncing: "同步中", pending: "待同步", conflict: "有冲突", error: "错误",
+};
+
+export default class SnapshotSyncPlugin extends Plugin {
+  declare settings: PluginSettings;
+  private vaultIO!: VaultIO;
+  private pathFilter!: PathFilter;
+  private statusBar?: HTMLElement;
+  private ribbon!: HTMLElement;
+  private readonly suppressedPaths = new Map<string, number>();
+  private readonly modalLifetime = new AbortController();
+  private filterRevision = 0;
+  private filterSettings = "";
+  private dirty = false;
+  private syncInProgress = false;
+  private rerunPending = false;
+  private gcInProgress = false;
+  private quietTimer?: number;
+  private maxWaitTimer?: number;
+  private lastFocusCheck = -Infinity;
+  private unloaded = false;
+
+  async onload(): Promise<void> {
+    const saved: Partial<PluginSettings> | null = await this.loadData();
+    this.settings = {
+      ...DEFAULT_SETTINGS, ...saved,
+      enableEncryption: saved?.enableEncryption ?? (saved?.passphrase?.trim() ? true : DEFAULT_SETTINGS.enableEncryption),
+      s3: { ...DEFAULT_SETTINGS.s3, ...saved?.s3 },
+      webdav: { ...DEFAULT_SETTINGS.webdav, ...saved?.webdav },
+    };
+    this.vaultIO = new VaultIO(this.app.vault);
+    this.pathFilter = new PathFilter(this.settings);
+    this.ribbon = this.addRibbonIcon("refresh-cw", "立即同步", () => void this.runSync(true));
+    if (!Platform.isMobile) {
+      this.statusBar = this.addStatusBarItem();
+      this.statusBar.addClass("snapshot-sync-status");
+      this.registerDomEvent(this.statusBar, "click", () => void this.runSync(true));
+    }
+    this.setStatus("idle");
+    this.addCommand({ id: "sync-now", name: "立即同步", callback: () => void this.runSync(true) });
+    this.addCommand({ id: "check-cloud-updates", name: "检查云端更新", callback: () => void this.checkCloud(true) });
+    this.addCommand({ id: "clean-cloud-storage", name: "清理云端冗余对象（GC）", callback: () => void this.cleanCloudStorage() });
+    this.addSettingTab(new SnapshotSyncSettingTab(this.app, this));
+
+    this.app.workspace.onLayoutReady(() => {
+      if (this.unloaded) return;
+      void this.refreshPathFilter();
+      const vault = this.app.vault;
+      this.registerEvent(vault.on("create", file => {
+        if (!(file instanceof TFolder)) this.onVaultChange(file);
+      }));
+      this.registerEvent(vault.on("modify", file => this.onVaultChange(file)));
+      this.registerEvent(vault.on("delete", file => this.onVaultChange(file)));
+      this.registerEvent(vault.on("rename", (file, oldPath) => this.onVaultChange(file, oldPath)));
+      this.registerDomEvent(window, "focus", () => this.onFocus());
+      this.registerDomEvent(document, "visibilitychange", () => {
+        if (document.visibilityState === "visible") this.onFocus();
+      });
+      if (this.settings.enabled && this.settings.syncOnStartup) void this.runSync();
+    });
+    this.registerDomEvent(window, "beforeunload", () => this.flushOnExit());
+  }
+
+  onunload(): void {
+    this.unloaded = true;
+    this.modalLifetime.abort();
+    this.clearSyncTimers();
+    this.flushOnExit();
+    this.suppressedPaths.clear();
+  }
+
+  async saveSettings(): Promise<void> {
+    const settings = this.copySettings();
+    const refreshing = this.filterSettings !== this.pathFilterSettings() ? this.refreshPathFilter() : undefined;
+    if (!settings.enabled) this.clearSyncTimers();
+    else if (this.dirty && this.quietTimer === undefined && this.maxWaitTimer === undefined) this.scheduleSync();
+    await this.saveData(settings);
+    await refreshing;
+  }
+
+  private copySettings(): PluginSettings {
+    const { s3, webdav } = this.settings;
+    return { ...this.settings, s3: { ...s3 }, webdav: { ...webdav } };
+  }
+
+  private pathFilterSettings(): string {
+    return JSON.stringify([this.settings.historyDir, this.settings.syncObsidianConfig]);
+  }
+
+  private async refreshPathFilter(): Promise<void> {
+    const revision = ++this.filterRevision;
+    this.filterSettings = this.pathFilterSettings();
+    try {
+      const filter = await this.vaultIO.loadPathFilter(this.copySettings());
+      if (revision === this.filterRevision) this.pathFilter = filter;
+    } catch (error) {
+      if (revision === this.filterRevision) this.reportError(error, "读取 .syncignore 失败", false);
+    }
+  }
+
+  private onVaultChange(file: TAbstractFile, oldPath?: string): void {
+    const now = Date.now();
+    for (const [path, expires] of this.suppressedPaths) {
+      if (expires <= now) this.suppressedPaths.delete(path);
+    }
+    const paths = [normalizePath(file.path)];
+    if (oldPath !== undefined) paths.push(normalizePath(oldPath));
+    if (paths.includes(".syncignore")) void this.refreshPathFilter();
+    if (!this.settings.enabled || !paths.some(path => !this.suppressedPaths.has(path) &&
+      (path === ".syncignore" || !this.pathFilter.shouldSkipPath(file instanceof TFolder ? `${path}/` : path)))) return;
+    this.dirty = true;
+    if (!this.syncInProgress && !this.gcInProgress) this.setStatus("pending");
+    this.scheduleSync();
+  }
+
+  private scheduleSync(): void {
+    const trigger = () => void this.runSync();
+    window.clearTimeout(this.quietTimer);
+    this.quietTimer = window.setTimeout(trigger, this.settings.debounceSeconds * 1000);
+    if (this.maxWaitTimer === undefined) {
+      this.maxWaitTimer = window.setTimeout(trigger, this.settings.maxWaitSeconds * 1000);
+    }
+  }
+
+  private clearSyncTimers(): void {
+    window.clearTimeout(this.quietTimer);
+    window.clearTimeout(this.maxWaitTimer);
+    this.quietTimer = this.maxWaitTimer = undefined;
+  }
+
+  private onFocus(): void {
+    const now = Date.now();
+    if (!this.settings.enabled || !this.settings.syncOnFocus || now - this.lastFocusCheck < 30_000) return;
+    this.lastFocusCheck = now;
+    void this.checkCloud(false);
+  }
+
+  private async checkCloud(manual: boolean): Promise<void> {
+    if (this.syncInProgress || this.gcInProgress) {
+      if (manual) new Notice("快照同步正在执行中，请稍候");
+      return;
+    }
+    try {
+      const { hasRemoteChanges } = await new SyncEngine(this.copySettings(), this.vaultIO).preflight();
+      if (this.unloaded) return;
+      if (manual) new Notice(hasRemoteChanges ? "快照同步：检测到云端有新版本" : "快照同步：云端已是最新，无更新");
+      else if (hasRemoteChanges && this.settings.enabled) await this.runSync();
+    } catch (error) {
+      this.reportError(error, "检查云端更新失败", manual);
+    }
+  }
+
+  private shouldFlush(): boolean {
+    return this.dirty && this.settings.enabled && this.settings.syncOnExit;
+  }
+
+  private flushOnExit(): void {
+    if (this.shouldFlush()) void this.runSync(false, true);
+  }
+
+  private async runSync(manual = false, exiting = false): Promise<void> {
+    this.clearSyncTimers();
+    if (this.syncInProgress || this.gcInProgress) {
+      this.rerunPending = true;
+      return;
+    }
+    this.syncInProgress = true;
+    const wasDirty = this.dirty;
+    this.dirty = false;
+    this.setStatus("syncing");
+    try {
+      const engine = new SyncEngine(this.copySettings(), this.vaultIO);
+      const hooks: SyncHooks = {
+        onProgress: message => this.setStatus("syncing", message),
+        onConfirm: (plan, reasons) => exiting ? Promise.resolve(false) :
+          SyncConfirmModal.ask(this.app, plan, reasons, this.modalLifetime.signal),
+        onLocalWrite: path => { this.suppressedPaths.set(path, Date.now() + 2000); },
+      };
+      const result = await engine.sync(hooks).catch(async (error: unknown) => {
+        if (!(error instanceof CloudSyncChangedError)) throw error;
+        this.setStatus("syncing", "云端状态已变化，即将自动重试");
+        await new Promise<void>(resolve => window.setTimeout(resolve, 1500));
+        return engine.sync(hooks);
+      });
+      this.setStatus(this.dirty ? "pending" : result.conflicts.length ? "conflict" : "idle");
+      if (!this.unloaded && !exiting && (manual || result.conflicts.length || result.skippedLarge.length)) {
+        const parts: string[] = [];
+        if (result.changed) {
+          parts.push(`上传 ${result.uploaded}、下载 ${result.downloaded}、本地删 ${result.deletedLocal}、云端删 ${result.deletedRemote}`);
+        } else {
+          parts.push("无变更");
+        }
+        if (result.conflicts.length) parts.push(`冲突 ${result.conflicts.length} 个（旧版本已归档）`);
+        if (result.skippedLarge.length) parts.push(`跳过超大文件 ${result.skippedLarge.length} 个`);
+        new Notice(`快照同步完成：${parts.join("；")}`);
+      }
+    } catch (error) {
+      this.dirty ||= wasDirty;
+      if (error instanceof SyncCancelledError) this.setStatus(this.dirty ? "pending" : "idle");
+      else this.reportError(error, "同步失败", !exiting);
+    } finally {
+      this.syncInProgress = false;
+      this.runPendingSync();
+    }
+  }
+
+  async cleanCloudStorage(): Promise<void> {
+    if (this.syncInProgress || this.gcInProgress) {
+      new Notice("快照同步正在执行中，请稍候");
+      return;
+    }
+    this.gcInProgress = true;
+    this.setStatus("syncing", "正在清理云端存储");
+    try {
+      const result = await new SyncEngine(this.copySettings(), this.vaultIO).gc(message => this.setStatus("syncing", message));
+      this.setStatus(this.dirty ? "pending" : "idle");
+      if (!this.unloaded) {
+        new Notice(`云端清理完成：保留 ${result.keptSnapshots} 个快照，清理 ${result.deletedIndexes} 个过期索引与 ${result.deletedChunks} 个孤儿分块`);
+      }
+    } catch (error) {
+      this.reportError(error, "云端清理失败", true);
+    } finally {
+      this.gcInProgress = false;
+      this.runPendingSync();
+    }
+  }
+
+  private runPendingSync(): void {
+    if (!this.rerunPending) return;
+    this.rerunPending = false;
+    if (!this.unloaded || this.shouldFlush()) void this.runSync(false, this.unloaded);
+  }
+
+  private setStatus(status: SyncStatus, detail?: string): void {
+    if (this.unloaded) return;
+    const label = `快照同步 · ${statusLabels[status]}`;
+    this.ribbon.setAttribute("aria-label", detail ? `立即同步 · ${detail}` : `立即同步 · ${label}`);
+    if (this.statusBar) {
+      this.statusBar.setText(label);
+      this.statusBar.title = detail ?? "快照同步 · 点击立即同步";
+    }
+  }
+
+  private reportError(error: unknown, operation: string, showNotice: boolean): void {
+    const message = `${operation}：${error instanceof Error ? error.message : String(error)}`;
+    this.setStatus("error", message);
+    if (showNotice && !this.unloaded) new Notice(`快照同步 · ${message}`);
+  }
+}

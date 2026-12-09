@@ -1,0 +1,49 @@
+.snapshot-sync-status {
+  cursor: pointer;
+}
+
+.snapshot-sync-warning {
+  margin: 0.5em 0 1em;
+  padding: 0.75em 0.9em;
+  border-radius: 6px;
+  border-left: 4px solid var(--text-error);
+  background: var(--background-modifier-error);
+  color: var(--text-normal);
+  font-size: 0.9em;
+  line-height: 1.5;
+}
+
+.snapshot-sync-warning strong {
+  display: block;
+  margin-bottom: 0.25em;
+  color: var(--text-error);
+}
+
+.snapshot-sync-info {
+  margin: 0.5em 0 1em;
+  padding: 0.7em 0.9em;
+  border-radius: 6px;
+  border-left: 4px solid var(--interactive-accent);
+  background: var(--background-secondary);
+  color: var(--text-muted);
+  font-size: 0.88em;
+  line-height: 1.5;
+}
+
+.snapshot-sync-modal-summary {
+  margin: 0.75em 0;
+  padding: 0.75em;
+  border-radius: 6px;
+  background: var(--background-secondary);
+  font-family: var(--font-monospace);
+  font-size: 0.85em;
+  max-height: 240px;
+  overflow-y: auto;
+}
+
+.snapshot-sync-modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 1em;
+}

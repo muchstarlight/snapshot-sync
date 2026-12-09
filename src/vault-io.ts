@@ -1,0 +1,183 @@
+import type { Vault } from "obsidian";
+import { randomHex, sha256Hex, toArrayBuffer } from "./crypto";
+import { normalizePath, PathFilter } from "./ignore";
+import type { FileRecord, LocalSyncState, PluginSettings, StatCacheEntry } from "./types";
+
+export const STATE_PATH = ".obsidian/plugins/snapshot-sync/sync-state.json";
+
+function parentPath(path: string): string {
+  return path.slice(0, Math.max(0, path.lastIndexOf("/")));
+}
+
+export function archivePath(historyDir: string, timestamp: string, origPath: string): string {
+  return normalizePath(`${normalizePath(historyDir)}/${timestamp}/${origPath}`);
+}
+
+export function conflictCopyPath(origPath: string, timestamp: string): string {
+  const dot = origPath.lastIndexOf(".");
+  const end = dot > origPath.lastIndexOf("/") + 1 ? dot : origPath.length;
+  return `${origPath.slice(0, end)}.conflict-${timestamp}${origPath.slice(end)}`;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isCacheEntry(value: unknown): value is StatCacheEntry {
+  return isRecord(value) && typeof value.size === "number" && Number.isSafeInteger(value.size) && value.size >= 0 &&
+    Number.isFinite(value.mtime) && typeof value.hash === "string" && Array.isArray(value.chunks) &&
+    value.chunks.every(chunk => typeof chunk === "string");
+}
+
+export function isFileRecord(value: unknown): value is FileRecord {
+  return isRecord(value) && typeof value.path === "string" && value.path === normalizePath(value.path) &&
+    value.path.split("/").every(segment => segment && segment !== "." && segment !== "..") && isCacheEntry(value);
+}
+
+function isLocalState(value: unknown): value is LocalSyncState {
+  return isRecord(value) && value.version === 1 && typeof value.deviceId === "string" && !!value.deviceId &&
+    (value.lastSyncedId === null || typeof value.lastSyncedId === "string") &&
+    Array.isArray(value.lastSyncedFiles) && value.lastSyncedFiles.every(isFileRecord) &&
+    isRecord(value.statCache) && Object.values(value.statCache).every(isCacheEntry) &&
+    (value.chunkSizeBytes === undefined || Number.isSafeInteger(value.chunkSizeBytes)) &&
+    (value.deferredRemoteFiles === undefined || (Array.isArray(value.deferredRemoteFiles) &&
+      value.deferredRemoteFiles.every(file => isRecord(file) && typeof file.path === "string" && Number.isSafeInteger(file.size))));
+}
+
+async function* hashChunks(data: Uint8Array, chunkSizeBytes: number) {
+  if (!Number.isSafeInteger(chunkSizeBytes) || chunkSizeBytes <= 0) throw new Error("Chunk size must be a positive integer");
+  for (let offset = 0; offset < data.length; offset += chunkSizeBytes) {
+    const bytes = data.subarray(offset, offset + chunkSizeBytes);
+    yield { hash: await sha256Hex(bytes), bytes };
+  }
+}
+
+export class VaultIO {
+  private readonly adapter: Vault["adapter"];
+
+  constructor(vault: Vault) {
+    this.adapter = vault.adapter;
+  }
+
+  async loadState(): Promise<LocalSyncState> {
+    if (await this.adapter.exists(STATE_PATH)) {
+      const text = await this.adapter.read(STATE_PATH);
+      try {
+        const parsed: unknown = JSON.parse(text);
+        if (isLocalState(parsed)) return parsed;
+      } catch (error) {
+        if (!(error instanceof SyntaxError)) throw error;
+      }
+    }
+    return { version: 1, deviceId: randomHex(8), lastSyncedId: null, lastSyncedFiles: [], statCache: {} };
+  }
+
+  async saveState(state: LocalSyncState, suppress?: (path: string) => void): Promise<void> {
+    await this.ensureDirectory(parentPath(STATE_PATH));
+    suppress?.(STATE_PATH);
+    await this.adapter.write(STATE_PATH, JSON.stringify(state));
+  }
+
+  async loadPathFilter(settings: PluginSettings): Promise<PathFilter> {
+    const text = await this.adapter.exists(".syncignore") ? await this.adapter.read(".syncignore") : "";
+    return new PathFilter(settings, text);
+  }
+
+  async scanVault(settings: PluginSettings, statCache: Record<string, StatCacheEntry>): Promise<{
+    files: FileRecord[];
+    skippedLarge: string[];
+    nextStatCache: Record<string, StatCacheEntry>;
+    filter: PathFilter;
+  }> {
+    const filter = await this.loadPathFilter(settings);
+    const files: FileRecord[] = [];
+    const skippedLarge: string[] = [];
+    const nextStatCache: Record<string, StatCacheEntry> = Object.create(null);
+    const directories = [""];
+    for (const dir of directories) {
+      const listing = await this.adapter.list(dir);
+      for (const folder of listing.folders) {
+        const path = normalizePath(folder);
+        if (!filter.shouldIgnore(`${path}/`)) directories.push(path);
+      }
+      for (const file of listing.files) {
+        const path = normalizePath(file);
+        if (filter.shouldIgnore(path)) continue;
+        const stat = await this.statFile(path);
+        if (!stat) continue;
+        if (settings.maxFileSizeMB > 0 && stat.size > settings.maxFileSizeMB * 1024 * 1024) {
+          skippedLarge.push(path);
+          continue;
+        }
+        const cached = Object.hasOwn(statCache, path) ? statCache[path] : undefined;
+        let entry: StatCacheEntry;
+        if (cached && cached.size === stat.size && cached.mtime === stat.mtime) {
+          entry = cached;
+        } else {
+          const data = await this.readFile(path);
+          const hash = await sha256Hex(data);
+          const chunks: string[] = [];
+          for await (const chunk of hashChunks(data, settings.chunkSizeBytes)) chunks.push(chunk.hash);
+          entry = { ...stat, hash, chunks };
+        }
+        nextStatCache[path] = entry;
+        files.push({ path, ...entry });
+      }
+    }
+    files.sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
+    skippedLarge.sort();
+    return { files, skippedLarge, nextStatCache, filter };
+  }
+
+  async readFile(path: string): Promise<Uint8Array> {
+    return new Uint8Array(await this.adapter.readBinary(path));
+  }
+
+  async readFileChunkMap(path: string, chunkSizeBytes: number): Promise<Map<string, Uint8Array>> {
+    const chunks = new Map<string, Uint8Array>();
+    for await (const { hash, bytes } of hashChunks(await this.readFile(path), chunkSizeBytes)) chunks.set(hash, bytes);
+    return chunks;
+  }
+
+  private async ensureDirectory(path: string): Promise<void> {
+    if (!path || await this.adapter.exists(path)) return;
+    await this.ensureDirectory(parentPath(path));
+    await this.adapter.mkdir(path);
+  }
+
+  async writeFile(path: string, data: Uint8Array): Promise<void> {
+    await this.ensureDirectory(parentPath(path));
+    await this.adapter.writeBinary(path, toArrayBuffer(data));
+  }
+
+  async deleteFile(path: string, suppress?: (path: string) => void): Promise<void> {
+    if (await this.adapter.exists(path)) await this.adapter.remove(path);
+    for (let dir = parentPath(path); dir && dir !== ".obsidian"; dir = parentPath(dir)) {
+      try {
+        const listing = await this.adapter.list(dir);
+        if (listing.files.length || listing.folders.length) break;
+        suppress?.(dir);
+        await this.adapter.rmdir(dir, false);
+      } catch {
+        break;
+      }
+    }
+  }
+
+  async archiveFile(historyDir: string, timestamp: string, origPath: string, data: Uint8Array): Promise<string> {
+    const path = archivePath(historyDir, timestamp, origPath);
+    await this.writeFile(path, data);
+    return path;
+  }
+
+  async writeConflictCopy(origPath: string, timestamp: string, data: Uint8Array): Promise<string> {
+    const path = conflictCopyPath(origPath, timestamp);
+    await this.writeFile(path, data);
+    return path;
+  }
+
+  async statFile(path: string): Promise<{ size: number; mtime: number } | null> {
+    const stat = await this.adapter.stat(path);
+    return stat?.type === "file" ? { size: stat.size, mtime: stat.mtime } : null;
+  }
+}

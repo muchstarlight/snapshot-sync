@@ -2,7 +2,7 @@
 
 一个简单、可靠的 **Obsidian 多端同步插件**（支持 Windows、macOS、Linux、Android、iOS）。你可以把笔记同步到自己的 **S3 存储**（如 Cloudflare R2、阿里云 OSS、MinIO、Backblaze B2）或 **WebDAV 网盘/NAS**，支持可选端到端加密，并自动保留冲突历史以防数据丢失。
 
-> 同步思路参考自开源项目 **[思源笔记（SiYuan）](https://github.com/siyuan-note/siyuan)** 的同步组件 **[siyuan-note/dejavu](https://github.com/siyuan-note/dejavu)**。
+> 同步架构思路受开源项目 **[思源笔记（SiYuan）](https://github.com/siyuan-note/siyuan)** 的同步组件 **[siyuan-note/dejavu](https://github.com/siyuan-note/dejavu)** 启发，本项目为面向 Obsidian 的独立从零实现（不共享源码与云端仓库格式），采用 **MIT** 协议开源。
 
 ---
 
@@ -73,7 +73,7 @@
 
 ## 工作原理与致谢
 
-本插件的同步机制参考了 **[思源笔记（SiYuan）](https://github.com/siyuan-note/siyuan)** 的开源组件 **[dejavu](https://github.com/siyuan-note/dejavu)**，针对 Obsidian 桌面端与移动端进行了纯 TypeScript 重实现：
+本插件的同步思路受 **[思源笔记（SiYuan）](https://github.com/siyuan-note/siyuan)** 的开源组件 **[dejavu](https://github.com/siyuan-note/dejavu)** 启发，针对 Obsidian 桌面端与移动端以纯 TypeScript 独立从零实现（不共享代码与存储格式）：
 
 - 云端以内容寻址方式存储分块与快照（`refs/latest`、`indexes/`、`objects/`、`lock-sync`）；
 - 无变更时通过无锁指针预检直接结束；有变更时持云端租约锁上传不可变分块，并按 `Base / Local / Cloud` 三路合并后原子更新快照指针；

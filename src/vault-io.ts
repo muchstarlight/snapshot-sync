@@ -19,6 +19,20 @@ export function conflictCopyPath(origPath: string, timestamp: string): string {
   return `${origPath.slice(0, end)}.conflict-${timestamp}${origPath.slice(end)}`;
 }
 
+export function restoreCopyPath(origPath: string, timestamp: string): string {
+  const dot = origPath.lastIndexOf(".");
+  const end = dot > origPath.lastIndexOf("/") + 1 ? dot : origPath.length;
+  return `${origPath.slice(0, end)}.restored-${timestamp}${origPath.slice(end)}`;
+}
+
+export interface LocalHistoryEntry {
+  archivePath: string;
+  bucket: string;
+  originalPath: string;
+  size: number;
+  mtime: number;
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -179,5 +193,61 @@ export class VaultIO {
   async statFile(path: string): Promise<{ size: number; mtime: number } | null> {
     const stat = await this.adapter.stat(path);
     return stat?.type === "file" ? { size: stat.size, mtime: stat.mtime } : null;
+  }
+
+  async exists(path: string): Promise<boolean> {
+    return this.adapter.exists(path);
+  }
+
+  async listLocalHistory(historyDir: string): Promise<LocalHistoryEntry[]> {
+    const root = normalizePath(historyDir);
+    if (!root || !await this.adapter.exists(root)) return [];
+    const entries: LocalHistoryEntry[] = [];
+    const directories = [root];
+    const prefix = `${root}/`;
+    for (const dir of directories) {
+      let listing: { files: string[]; folders: string[] };
+      try {
+        listing = await this.adapter.list(dir);
+      } catch {
+        continue;
+      }
+      for (const folder of listing.folders) directories.push(normalizePath(folder));
+      for (const file of listing.files) {
+        const fullPath = normalizePath(file);
+        if (!fullPath.startsWith(prefix)) continue;
+        const rel = fullPath.slice(prefix.length);
+        const slash = rel.indexOf("/");
+        if (slash <= 0 || slash >= rel.length - 1) continue;
+        const bucket = rel.slice(0, slash);
+        const originalPath = rel.slice(slash + 1);
+        const stat = await this.statFile(fullPath);
+        if (!stat) continue;
+        entries.push({ archivePath: fullPath, bucket, originalPath, size: stat.size, mtime: stat.mtime });
+      }
+    }
+    entries.sort((a, b) => b.mtime - a.mtime || b.bucket.localeCompare(a.bucket) || a.originalPath.localeCompare(b.originalPath));
+    return entries;
+  }
+
+  async restoreBytesToVault(
+    origPath: string,
+    bytes: Uint8Array,
+    mode: "overwrite" | "copy",
+    historyDir: string,
+    timestamp: string,
+    onLocalWrite?: (path: string) => void,
+  ): Promise<{ restoredPath: string; backupPath?: string }> {
+    const target = mode === "copy" ? restoreCopyPath(origPath, timestamp) : normalizePath(origPath);
+    let backupPath: string | undefined;
+    if (mode === "overwrite" && await this.adapter.exists(target)) {
+      const current = await this.readFile(target);
+      const backupTarget = archivePath(historyDir, `restore-${timestamp}`, target);
+      onLocalWrite?.(backupTarget);
+      backupPath = await this.archiveFile(historyDir, `restore-${timestamp}`, target, current);
+    }
+    onLocalWrite?.(target);
+    await this.writeFile(target, bytes);
+    return { restoredPath: target, backupPath };
   }
 }

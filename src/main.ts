@@ -4,6 +4,7 @@ import { normalizePath, PathFilter } from "./ignore";
 import { CloudSyncChangedError } from "./lock";
 import { DEFAULT_SETTINGS, type PluginSettings, type SyncStatus } from "./types";
 import { SyncConfirmModal } from "./ui/confirm-modal";
+import { HistoryModal } from "./ui/history-modal";
 import { SnapshotSyncSettingTab } from "./ui/settings-tab";
 import { VaultIO } from "./vault-io";
 
@@ -49,6 +50,7 @@ export default class SnapshotSyncPlugin extends Plugin {
     this.setStatus("idle");
     this.addCommand({ id: "sync-now", name: "立即同步", callback: () => void this.runSync(true) });
     this.addCommand({ id: "check-cloud-updates", name: "检查云端更新", callback: () => void this.checkCloud(true) });
+    this.addCommand({ id: "open-history", name: "浏览与恢复历史快照", callback: () => this.openHistoryModal() });
     this.addCommand({ id: "clean-cloud-storage", name: "清理云端冗余对象（GC）", callback: () => void this.cleanCloudStorage() });
     this.addSettingTab(new SnapshotSyncSettingTab(this.app, this));
 
@@ -77,6 +79,32 @@ export default class SnapshotSyncPlugin extends Plugin {
     this.clearSyncTimers();
     this.flushOnExit();
     this.suppressedPaths.clear();
+  }
+
+  openHistoryModal(): void {
+    if (this.syncInProgress || this.gcInProgress) {
+      new Notice("快照同步正在执行中，请完成后再操作历史恢复");
+      return;
+    }
+    new HistoryModal(this.app, this).open();
+  }
+
+  getSettingsSnapshot(): PluginSettings {
+    return this.copySettings();
+  }
+
+  getVaultIO(): VaultIO {
+    return this.vaultIO;
+  }
+
+  suppressLocalWrite(path: string): void {
+    this.suppressedPaths.set(path, Date.now() + 2000);
+  }
+
+  markLocalDirty(autoSchedule = true): void {
+    this.dirty = true;
+    if (!this.syncInProgress && !this.gcInProgress) this.setStatus("pending");
+    if (autoSchedule && this.settings.enabled) this.scheduleSync();
   }
 
   async saveSettings(): Promise<void> {

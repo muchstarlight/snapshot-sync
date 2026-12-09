@@ -47,3 +47,118 @@
   gap: 8px;
   margin-top: 1em;
 }
+
+.snapshot-sync-history-modal {
+  width: min(760px, 92vw);
+}
+
+.snapshot-sync-history-tabs {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.snapshot-sync-history-refresh {
+  margin-left: auto;
+}
+
+.snapshot-sync-history-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.snapshot-sync-history-search {
+  flex: 1 1 200px;
+  min-width: 140px;
+}
+
+.snapshot-sync-history-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 420px;
+  overflow-y: auto;
+}
+
+.snapshot-sync-history-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--background-secondary);
+}
+
+.snapshot-sync-history-meta {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.snapshot-sync-history-title,
+.snapshot-sync-history-path {
+  font-weight: 500;
+  word-break: break-all;
+}
+
+.snapshot-sync-history-sub {
+  font-size: 0.82em;
+  color: var(--text-muted);
+  margin-top: 2px;
+}
+
+.snapshot-sync-badge {
+  display: inline-block;
+  margin-left: 8px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 0.78em;
+  background: var(--interactive-accent);
+  color: var(--text-on-accent);
+}
+
+.snapshot-sync-history-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.snapshot-sync-history-empty {
+  padding: 18px 8px;
+  text-align: center;
+  color: var(--text-muted);
+}
+
+.snapshot-sync-preview {
+  margin-bottom: 10px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 6px;
+  overflow: hidden;
+}
+
+.snapshot-sync-preview-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  background: var(--background-secondary);
+  font-size: 0.85em;
+  font-weight: 500;
+}
+
+.snapshot-sync-preview-content {
+  margin: 0;
+  padding: 10px;
+  max-height: 220px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: 0.84em;
+  background: var(--background-primary);
+}

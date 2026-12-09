@@ -101,7 +101,13 @@ export class SnapshotSyncSettingTab extends PluginSettingTab {
     this.toggle("切回窗口时检查更新", "切回 Obsidian 时执行轻量的无锁云端指针检查（30 秒内节流），有更新才拉取。", "syncOnFocus");
     this.toggle("退出前冲刷未同步修改", "关闭 Obsidian 时若仍有待同步改动，尽力执行一次同步。", "syncOnExit");
 
-    new Setting(containerEl).setName("云端存储维护").setHeading();
+    new Setting(containerEl).setName("云端存储与历史维护").setHeading();
+    new Setting(containerEl)
+      .setName("历史快照与恢复")
+      .setDesc("浏览云端历史快照与本地冲突/回退归档，支持预览、单文件恢复或整库回退。")
+      .addButton(button => button
+        .setButtonText("浏览与恢复历史")
+        .onClick(() => this.plugin.openHistoryModal()));
     this.number("保留快照数量", "手动清理（GC）时保留最新的多少个历史快照（始终保留当前最新快照）。", "gcKeepSnapshots", 1);
     new Setting(containerEl)
       .setName("清理云端冗余对象（GC）")

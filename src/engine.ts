@@ -34,6 +34,16 @@ export interface SyncHooks {
   onLocalWrite?: (path: string) => void;
 }
 
+export interface SnapshotSummary {
+  id: string;
+  parentId: string | null;
+  createdAt: number;
+  deviceId: string;
+  fileCount: number;
+  isLatest: boolean;
+  files: FileRecord[];
+}
+
 export class SyncCancelledError extends Error {
   constructor() {
     super("已取消同步");
@@ -398,5 +408,121 @@ export class SyncEngine {
     } finally {
       await lock.release();
     }
+  }
+
+  async listCloudSnapshots(): Promise<SnapshotSummary[]> {
+    const key = await this.deriveKey();
+    const [{ remoteId }, listedIndexes] = await Promise.all([this.readRef(), this.backend.listObjects("indexes/")]);
+    const indexPaths = new Set(listedIndexes.map(object => object.key));
+    if (remoteId) indexPaths.add(indexKey(remoteId));
+    const indexes: SnapshotIndex[] = [];
+    await runPool([...indexPaths], this.settings.concurrency, async path => {
+      indexes.push(await this.readIndex(path, key));
+    });
+    indexes.sort((a, b) => b.createdAt - a.createdAt || a.id.localeCompare(b.id));
+    return indexes.map(index => ({
+      id: index.id,
+      parentId: index.parentId,
+      createdAt: index.createdAt,
+      deviceId: index.deviceId,
+      fileCount: index.files.length,
+      isLatest: index.id === remoteId,
+      files: index.files,
+    }));
+  }
+
+  async readSnapshotFile(file: FileRecord): Promise<Uint8Array> {
+    const key = await this.deriveKey();
+    const chunks = new Map<string, Uint8Array>();
+    await runPool([...new Set(file.chunks)], this.settings.concurrency, async hash => {
+      const { data } = await this.backend.getObject(chunkKey(hash));
+      const bytes = await unpackBlob(data, key);
+      if (await sha256Hex(bytes) !== hash) throw new Error(`云端分块哈希校验失败：${hash}`);
+      chunks.set(hash, bytes);
+    });
+    return this.assemble(file, chunks);
+  }
+
+  async restoreSnapshotFile(
+    file: FileRecord,
+    mode: "overwrite" | "copy",
+    hooks: Pick<SyncHooks, "onLocalWrite"> = {},
+  ): Promise<{ restoredPath: string; backupPath?: string }> {
+    const bytes = await this.readSnapshotFile(file);
+    return this.vaultIO.restoreBytesToVault(
+      file.path,
+      bytes,
+      mode,
+      this.settings.historyDir,
+      formatTimestamp(new Date()),
+      hooks.onLocalWrite,
+    );
+  }
+
+  async restoreFullSnapshot(
+    snapshot: SnapshotSummary,
+    hooks: Pick<SyncHooks, "onProgress" | "onLocalWrite"> = {},
+  ): Promise<{ restored: number; deleted: number; backedUp: number }> {
+    const key = await this.deriveKey();
+    const state = await this.vaultIO.loadState();
+    const cache = state.chunkSizeBytes === undefined || state.chunkSizeBytes === this.settings.chunkSizeBytes ? state.statCache : {};
+    hooks.onProgress?.("正在扫描本地库");
+    const scan = await this.vaultIO.scanVault(this.settings, cache);
+    const excluded = this.excludedPaths(scan, snapshot.files);
+
+    const localByPath = new Map(scan.files.filter(f => !excluded.has(f.path)).map(f => [f.path, f]));
+    const targetFiles = snapshot.files.filter(f => !excluded.has(f.path));
+    const targetByPath = new Map(targetFiles.map(f => [f.path, f]));
+
+    const toWrite = targetFiles.filter(file => !equalContent(localByPath.get(file.path), file));
+    const toDelete = [...localByPath.keys()].filter(path => !targetByPath.has(path));
+
+    const chunkMap = new Map<string, Uint8Array>();
+    const neededHashes = [...new Set(toWrite.flatMap(file => file.chunks))];
+    if (neededHashes.length) {
+      hooks.onProgress?.(`正在下载回退分块（${neededHashes.length} 个）`);
+      await runPool(neededHashes, this.settings.concurrency, async hash => {
+        const { data } = await this.backend.getObject(chunkKey(hash));
+        const bytes = await unpackBlob(data, key);
+        if (await sha256Hex(bytes) !== hash) throw new Error(`云端分块哈希校验失败：${hash}`);
+        chunkMap.set(hash, bytes);
+      });
+    }
+
+    // 校验所有待写入文件完整性后再改动本地磁盘
+    const assembled = new Map<string, Uint8Array>();
+    for (const file of toWrite) {
+      assembled.set(file.path, await this.assemble(file, chunkMap));
+    }
+
+    hooks.onProgress?.("正在备份并回退本地文件");
+    const bucket = `rollback-${formatTimestamp(new Date())}`;
+    let backedUp = 0;
+
+    for (const file of toWrite) {
+      if (await this.vaultIO.exists(file.path)) {
+        const current = await this.vaultIO.readFile(file.path);
+        const backupTarget = archivePath(this.settings.historyDir, bucket, file.path);
+        hooks.onLocalWrite?.(backupTarget);
+        await this.vaultIO.archiveFile(this.settings.historyDir, bucket, file.path, current);
+        backedUp++;
+      }
+      hooks.onLocalWrite?.(file.path);
+      await this.vaultIO.writeFile(file.path, assembled.get(file.path)!);
+    }
+
+    for (const path of toDelete) {
+      if (await this.vaultIO.exists(path)) {
+        const current = await this.vaultIO.readFile(path);
+        const backupTarget = archivePath(this.settings.historyDir, bucket, path);
+        hooks.onLocalWrite?.(backupTarget);
+        await this.vaultIO.archiveFile(this.settings.historyDir, bucket, path, current);
+        backedUp++;
+      }
+      hooks.onLocalWrite?.(path);
+      await this.vaultIO.deleteFile(path, hooks.onLocalWrite);
+    }
+
+    return { restored: toWrite.length, deleted: toDelete.length, backedUp };
   }
 }

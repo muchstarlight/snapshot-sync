@@ -24,6 +24,31 @@ export class SnapshotSyncSettingTab extends PluginSettingTab {
 
     this.toggle("启用自动同步", "在笔记变动以及启用的生命周期事件（启动、切回窗口、退出）时自动同步。", "enabled");
 
+    new Setting(containerEl)
+      .setName("配置迁移（导入 / 导出）")
+      .setDesc("将完整同步配置（含云端密钥与加密口令）打包为 .zip 压缩包以迁移到其他设备；导入同时支持 .zip 与 .json。请注意妥善保管导出文件，传输完成后及时清理。")
+      .addButton(button => button
+        .setButtonText("导出配置 (.zip)")
+        .onClick(async () => {
+          button.setDisabled(true);
+          try {
+            await this.plugin.exportConfig();
+          } finally {
+            button.setDisabled(false);
+          }
+        }))
+      .addButton(button => button
+        .setButtonText("导入配置")
+        .setCta()
+        .onClick(async () => {
+          button.setDisabled(true);
+          try {
+            await this.plugin.importConfig(() => this.display());
+          } finally {
+            button.setDisabled(false);
+          }
+        }));
+
     new Setting(containerEl).setName("云端存储").setHeading();
     const backendFields = containerEl.createDiv();
     new Setting(containerEl)

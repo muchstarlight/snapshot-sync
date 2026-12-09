@@ -1,4 +1,5 @@
 import { Notice, Platform, Plugin, TFolder, type TAbstractFile } from "obsidian";
+import { buildConfigZip, parseConfigFile, pickConfigFile, saveConfigZip } from "./config-transfer";
 import { SyncCancelledError, SyncEngine, type SyncHooks } from "./engine";
 import { normalizePath, PathFilter } from "./ignore";
 import { CloudSyncChangedError } from "./lock";
@@ -51,6 +52,8 @@ export default class SnapshotSyncPlugin extends Plugin {
     this.addCommand({ id: "sync-now", name: "立即同步", callback: () => void this.runSync(true) });
     this.addCommand({ id: "check-cloud-updates", name: "检查云端更新", callback: () => void this.checkCloud(true) });
     this.addCommand({ id: "open-history", name: "浏览与恢复历史快照", callback: () => this.openHistoryModal() });
+    this.addCommand({ id: "export-config", name: "导出同步配置（.zip）", callback: () => void this.exportConfig() });
+    this.addCommand({ id: "import-config", name: "导入同步配置（.zip / .json）", callback: () => void this.importConfig() });
     this.addCommand({ id: "clean-cloud-storage", name: "清理云端冗余对象（GC）", callback: () => void this.cleanCloudStorage() });
     this.addSettingTab(new SnapshotSyncSettingTab(this.app, this));
 
@@ -79,6 +82,34 @@ export default class SnapshotSyncPlugin extends Plugin {
     this.clearSyncTimers();
     this.flushOnExit();
     this.suppressedPaths.clear();
+  }
+
+  async exportConfig(): Promise<void> {
+    try {
+      const { filename, bytes } = buildConfigZip(this.copySettings());
+      const result = await saveConfigZip(filename, bytes, this.vaultIO, this.settings.historyDir, path => this.suppressLocalWrite(path));
+      if (!result.cancelled && !this.unloaded) new Notice(`快照同步：${result.message}`, 6000);
+    } catch (error) {
+      this.reportError(error, "导出配置失败", true);
+    }
+  }
+
+  async importConfig(onImported?: () => void): Promise<void> {
+    if (this.syncInProgress || this.gcInProgress) {
+      new Notice("快照同步正在执行中，请完成后再导入配置");
+      return;
+    }
+    try {
+      const picked = await pickConfigFile();
+      if (!picked) return;
+      const imported = parseConfigFile(picked.filename, picked.bytes);
+      this.settings = imported;
+      await this.saveSettings();
+      onImported?.();
+      if (!this.unloaded) new Notice("快照同步：配置导入成功！建议点击「测试连接」验证云端连通性", 6000);
+    } catch (error) {
+      this.reportError(error, "导入配置失败", true);
+    }
   }
 
   openHistoryModal(): void {

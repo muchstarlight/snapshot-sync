@@ -1,61 +1,99 @@
 # Snapshot Sync
 
-面向 **Obsidian** 的跨平台快照同步插件（支持桌面端、Android、iOS），支持 **S3 兼容存储**（Cloudflare R2、MinIO、阿里云 OSS、Backblaze B2 等）与 **WebDAV**，提供可选端到端加密、三路合并与冲突历史备份。
+一个简单、可靠的 **Obsidian 多端同步插件**（支持 Windows、macOS、Linux、Android、iOS）。你可以把笔记同步到自己的 **S3 存储**（如 Cloudflare R2、阿里云 OSS、MinIO、Backblaze B2）或 **WebDAV 网盘/NAS**，支持可选端到端加密，并自动保留冲突历史以防数据丢失。
 
-> 同步架构设计参考自开源项目 **[思源笔记（SiYuan）](https://github.com/siyuan-note/siyuan)** 的同步组件 **[siyuan-note/dejavu](https://github.com/siyuan-note/dejavu)**。
+> 同步思路参考自开源项目 **[思源笔记（SiYuan）](https://github.com/siyuan-note/siyuan)** 的同步组件 **[siyuan-note/dejavu](https://github.com/siyuan-note/dejavu)**。
 
 ---
 
-## 快速开始
+## 安装插件
 
-### 1. 构建与安装
+### 方式一：在 Obsidian 插件市场直接安装（上架后最推荐）
+
+1. 打开 Obsidian **设置 → 第三方插件**（如提示「安全模式」，请先关闭）。
+2. 点击 **浏览**，搜索 **Snapshot Sync**。
+3. 点击 **安装**，完成后点击 **启用**。
+
+### 方式二：通过 BRAT 插件一键安装（上架审核前推荐）
+
+1. 在 Obsidian 插件市场搜索并安装 **BRAT** 插件。
+2. 打开 BRAT 设置 → 点击 **Add Beta plugin** → 粘贴本项目的 GitHub 仓库地址。
+3. 回到 **第三方插件** 列表启用 **Snapshot Sync**。
+
+### 方式三：手动下载安装（只需 3 个文件）
+
+1. 打开本仓库右侧的 **Releases** 页面，下载最新版本中的 3 个文件：
+   - `main.js`
+   - `manifest.json`
+   - `styles.css`
+2. 打开你的笔记库文件夹，进入 `.obsidian/plugins/`（如果看不到 `.obsidian`，请先在系统文件管理器中开启「显示隐藏文件」）。
+3. 在里面新建一个名为 `snapshot-sync` 的文件夹，把刚才下载的 3 个文件放进去。
+4. 重启 Obsidian，在 **设置 → 第三方插件** 中启用 **Snapshot Sync**。
+
+---
+
+## 3 步开始同步
+
+打开 Obsidian **设置 → Snapshot Sync**：
+
+### 第 1 步：填写你的云端账号并测试连接
+
+- **如果你用 S3（推荐）**：选择「S3 兼容存储」，依次填入 Endpoint 地址、Region 区域、Bucket 名称、Access Key ID 和 Secret Access Key（使用 R2、MinIO 等服务时请保持开启「强制 Path-Style」）。
+- **如果你用 WebDAV**：选择「WebDAV」，依次填入服务地址、用户名和密码（或应用密码）。
+- 填完后点击 **测试连接**，看到「云端存储连接成功」提示即可继续。
+
+### 第 2 步：选择是否加密（请仔细阅读）
+
+- **开启端到端加密（默认）**：输入一个你自己的加密口令，笔记会先在本地加密再上传。
+  - ⚠️ **请务必妥善保存这个口令**（建议存进密码管理器）。口令不会上传到云端，**一旦忘记或丢失，云端所有加密数据将永久无法恢复**。
+  - 你的所有手机和电脑必须填写**完全一致**的口令。
+- **关闭端到端加密**：笔记仅压缩后上传，没有忘记口令丢失数据的风险，但拥有云端存储权限的人可以查看内容。
+- *提示：同一个云端目录不能混用「加密」和「不加密」模式，切勿混填。*
+
+### 第 3 步：打开「启用自动同步」
+
+打开页面最上方的 **启用自动同步** 开关即可：
+
+- 平时写完笔记停顿一会儿（默认 20 秒）会自动同步，无需手动操作；
+- 打开软件、切回窗口或关闭软件时也会自动检查和同步；
+- 想立刻同步时，点击左侧边栏的刷新图标或右下角「快照同步」状态栏即可。
+
+---
+
+## 常见问题
+
+- **多台设备同时改了同一篇笔记怎么办？**
+  不会静默丢内容。被替换的旧版本会自动备份到笔记库的 `.sync-history/` 文件夹，默认还会在原笔记旁边生成一份 `.conflict` 副本提醒你对比合并。
+- **有些文件不想同步怎么办？**
+  软件会自动忽略窗口布局（`workspace*.json`）、回收站（`.trash/`）等无关文件。如果还有想排除的文件，在笔记库根目录新建一个名为 `.syncignore` 的文本文件，每行写一个不想同步的文件或目录即可。
+- **用久了云端占用变大怎么办？**
+  插件会保留历史快照以便回溯。在插件设置最底部点击 **立即清理云端存储**，会自动保留最近 30 个快照并清理多余的旧数据。
+
+---
+
+## 工作原理与致谢
+
+本插件的同步机制参考了 **[思源笔记（SiYuan）](https://github.com/siyuan-note/siyuan)** 的开源组件 **[dejavu](https://github.com/siyuan-note/dejavu)**，针对 Obsidian 桌面端与移动端进行了纯 TypeScript 重实现：
+
+- 云端以内容寻址方式存储分块与快照（`refs/latest`、`indexes/`、`objects/`、`lock-sync`）；
+- 无变更时通过无锁指针预检直接结束；有变更时持云端租约锁上传不可变分块，并按 `Base / Local / Cloud` 三路合并后原子更新快照指针；
+- 本地同步状态独立保存在 `.obsidian/plugins/snapshot-sync/sync-state.json`，避免依赖易失缓存导致已删文件复活。
+
+<details>
+<summary>开发者：从源码构建与发版</summary>
 
 ```bash
 npm install
 npm run build
 ```
 
-将根目录生成的以下 3 个文件复制到你的 Vault 目录 `<Vault>/.obsidian/plugins/snapshot-sync/`：
+发版时只需将 `manifest.json` 和 `package.json` 的版本号更新为一致（例如 `0.1.0`），然后推送不带 `v` 前缀的标签：
 
-- `main.js`
-- `manifest.json`
-- `styles.css`
+```bash
+git tag 0.1.0
+git push origin 0.1.0
+```
 
-随后在 Obsidian **设置 → 第三方插件** 中启用 **Snapshot Sync**。
+GitHub Actions 会自动编译并创建一个只包含 `main.js`、`manifest.json`、`styles.css` 的 Release。
 
-### 2. 配置云端存储
-
-打开插件设置页：
-
-1. 选择后端（**S3 兼容存储** 或 **WebDAV**）并填写连接信息：
-   - **S3**：填写 Endpoint、Region、Bucket、Access Key ID、Secret Access Key（R2 / MinIO 等自建或兼容服务建议开启「强制 Path-Style」）。
-   - **WebDAV**：填写服务地址、用户名、密码（或应用密码）及可选目录前缀。
-2. 点击 **测试连接**，确认提示连接成功。
-
-### 3. 设置加密模式（重要）
-
-- **开启端到端加密（默认）**：输入加密口令，所有数据在本地通过 `AES-256-GCM` 加密后再上传。
-  - ⚠️ **口令仅保存在本机，不会上传云端。请务必妥善备份，一旦丢失，云端数据将永久无法解密恢复。**
-  - 多台设备必须填写完全一致的口令。
-- **关闭端到端加密**：仅分块压缩后上传，无忘口令丢失数据的风险，但云端持有者可还原内容。
-- 注意：同一云端路径不可混用加密与不加密模式，插件会自动拦截提示。
-
-### 4. 开启同步与日常使用
-
-- 打开设置页顶部的 **启用自动同步** 即可：
-  - 编辑停止后自动防抖同步（默认 20 秒静默 / 最长 3 分钟兜底）；
-  - 启动自动拉取、切回窗口自动无锁检查云端更新、退出前冲刷未同步修改；
-  - 也可随时点击左侧 Ribbon 图标、状态栏或通过命令面板执行 **立即同步**。
-- **忽略文件**：自动排除 `workspace*.json`、本插件本地状态、`.trash/`、`.git/` 与历史目录；如需自定义排除，在 Vault 根目录新建 `.syncignore`（gitignore 语法）。
-- **冲突保护**：双端同时修改时，旧版本会自动归档至 `.sync-history/`（默认同时在原路径旁生成 `.conflict` 副本），不会静默覆盖。
-- **清理云端空间**：定期在设置页点击 **立即清理云端存储**，可保留最近 N 个历史快照并清理孤儿分块。
-
----
-
-## 工作原理与设计参考
-
-本插件的核心同步机制参考了 **[思源笔记（SiYuan）](https://github.com/siyuan-note/siyuan)** 的 **[dejavu](https://github.com/siyuan-note/dejavu)** 引擎，并以纯 TypeScript + WebCrypto + Obsidian `requestUrl` 针对 Obsidian 生态做了轻量化重实现：
-
-- **内容寻址仓库**：云端仅维护 `refs/latest`、`indexes/<sha256>`、`objects/<2位>/<62位>`（默认 `1 MB` 固定分块 + `deflate` 压缩）与 `lock-sync`。
-- **并发与中断安全**：无变更时无锁预检直接退出；有变更时先获取租约锁并上传不可变分块，最后原子更新 `refs/latest`（S3 走 `If-Match`/`If-None-Match` 条件写，WebDAV 走写前校验 + 写后回读校验）。
-- **可靠基线与三路合并**：本地同步基线保存在 `.obsidian/plugins/snapshot-sync/sync-state.json`（不依赖易失的 IndexedDB），每次同步按 `Base / Local / Cloud` 三路比对并在落盘前复核编辑期间的新改动。
+</details>

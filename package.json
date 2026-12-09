@@ -2,6 +2,7 @@
   "name": "snapshot-sync",
   "version": "0.1.0",
   "description": "Content-addressed encrypted snapshot sync for Obsidian over S3 and WebDAV",
+  "license": "MIT",
   "main": "main.js",
   "scripts": {
     "dev": "node esbuild.config.mjs",

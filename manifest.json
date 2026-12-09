@@ -1,9 +1,10 @@
 {
   "id": "snapshot-sync",
   "name": "Snapshot Sync",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "minAppVersion": "1.5.0",
   "description": "Content-addressed encrypted snapshot sync for S3-compatible storage and WebDAV.",
   "author": "muchstarlight",
+  "authorUrl": "https://github.com/muchstarlight",
   "isDesktopOnly": false
 }

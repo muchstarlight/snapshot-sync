@@ -5,3 +5,4 @@ sync-state.json
 *.map
 .DS_Store
 Thumbs.db
+/dist/

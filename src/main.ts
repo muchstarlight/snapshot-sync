@@ -19,6 +19,8 @@ export default class SnapshotSyncPlugin extends Plugin {
   private vaultIO!: VaultIO;
   private pathFilter!: PathFilter;
   private statusBar?: HTMLElement;
+  private settingsTab?: SnapshotSyncSettingTab;
+  syncStatus: { state: SyncStatus; message: string } = { state: "idle", message: "尚未同步" };
   private ribbon!: HTMLElement;
   private readonly suppressedPaths = new Map<string, number>();
   private readonly modalLifetime = new AbortController();
@@ -52,7 +54,7 @@ export default class SnapshotSyncPlugin extends Plugin {
       this.statusBar.addClass("snapshot-sync-status");
       this.registerDomEvent(this.statusBar, "click", () => void this.runSync(true));
     }
-    this.setStatus("idle");
+    this.setStatus("idle", "尚未同步");
     this.addCommand({ id: "sync-now", name: "立即同步", callback: () => void this.runSync(true) });
     this.addCommand({ id: "verify-sync", name: "完整校验并同步", callback: () => void this.syncNow(true) });
     this.addCommand({ id: "check-cloud-updates", name: "检查云端更新", callback: () => void this.checkCloud(true) });
@@ -60,7 +62,8 @@ export default class SnapshotSyncPlugin extends Plugin {
     this.addCommand({ id: "export-config", name: "导出同步配置（.zip）", callback: () => void this.exportConfig() });
     this.addCommand({ id: "import-config", name: "导入同步配置（.zip / .json）", callback: () => void this.importConfig() });
     this.addCommand({ id: "clean-cloud-storage", name: "清理云端冗余对象（GC）", callback: () => void this.cleanCloudStorage() });
-    this.addSettingTab(new SnapshotSyncSettingTab(this.app, this));
+    this.settingsTab = new SnapshotSyncSettingTab(this.app, this);
+    this.addSettingTab(this.settingsTab);
 
     this.app.workspace.onLayoutReady(() => {
       if (this.unloaded) return;
@@ -146,6 +149,7 @@ export default class SnapshotSyncPlugin extends Plugin {
 
   async saveSettings(): Promise<void> {
     this.settingsRevision++;
+    this.settingsTab?.refreshStatus();
     const settings = this.copySettings();
     const refreshing = this.filterSettings !== this.pathFilterSettings() ? this.refreshPathFilter() : undefined;
     if (!settings.enabled) this.clearSyncTimers();
@@ -213,7 +217,7 @@ export default class SnapshotSyncPlugin extends Plugin {
     void this.checkCloud(false);
   }
 
-  private async checkCloud(manual: boolean): Promise<void> {
+  async checkCloud(manual: boolean): Promise<void> {
     if (this.task) {
       if (manual) new Notice("快照同步正在执行中，请稍候");
       return;
@@ -314,6 +318,12 @@ export default class SnapshotSyncPlugin extends Plugin {
       new Notice("快照同步正在执行中，请稍候");
       return;
     }
+    const revision = this.settingsRevision;
+    if (!await SyncConfirmModal.confirmCleanup(this.app, this.settings.gcKeepSnapshots, this.modalLifetime.signal)) return;
+    if (this.task || this.unloaded || revision !== this.settingsRevision) {
+      new Notice("任务或设置已变化，请重新确认清理");
+      return;
+    }
     this.task = "gc";
     this.setStatus("syncing", "正在清理云端存储");
     try {
@@ -338,7 +348,9 @@ export default class SnapshotSyncPlugin extends Plugin {
 
   private setStatus(status: SyncStatus, detail?: string): void {
     if (this.unloaded) return;
-    const label = `快照同步 · ${statusLabels[status]}`;
+    this.syncStatus = { state: status, message: detail || statusLabels[status] };
+    this.settingsTab?.refreshStatus();
+    const label = "快照同步 · " + (status === "idle" && detail ? detail : statusLabels[status]);
     this.ribbon.setAttribute("aria-label", detail ? `立即同步 · ${detail}` : `立即同步 · ${label}`);
     if (this.statusBar) {
       this.statusBar.setText(label);

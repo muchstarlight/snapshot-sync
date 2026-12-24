@@ -113,8 +113,9 @@ export class HistoryModal extends Modal {
       try {
         const engine = new SyncEngine(this.plugin.getSettingsSnapshot(), this.plugin.getVaultIO());
         this.snapshots = await engine.listCloudSnapshots();
-        this.renderBody();
+        if (this.activeTab === "cloud") this.renderBody();
       } catch (error) {
+        if (this.activeTab !== "cloud") return;
         this.bodyEl.empty();
         this.bodyEl.createDiv({
           text: `加载云端快照失败：${error instanceof Error ? error.message : String(error)}`,
@@ -132,6 +133,7 @@ export class HistoryModal extends Modal {
         this.localEntries = await this.plugin.getVaultIO().listLocalHistory(this.plugin.settings.historyDir);
         this.renderBody();
       } catch (error) {
+        if (this.activeTab !== "local") return;
         this.bodyEl.empty();
         this.bodyEl.createDiv({
           text: `扫描本地历史失败：${error instanceof Error ? error.message : String(error)}`,

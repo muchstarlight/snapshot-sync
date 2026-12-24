@@ -166,3 +166,250 @@
   font-size: 0.84em;
   background: var(--background-primary);
 }
+
+.snapshot-sync-settings,
+.snapshot-sync-history-modal {
+  container-type: inline-size;
+}
+
+.snapshot-sync-settings [hidden] {
+  display: none;
+}
+
+.snapshot-sync-overview,
+.snapshot-sync-quick,
+.snapshot-sync-live,
+.snapshot-sync-nav button,
+.snapshot-sync-direction {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.snapshot-sync-overview {
+  flex-wrap: wrap;
+  justify-content: space-between;
+  padding: 16px;
+  margin-bottom: 16px;
+  background: var(--background-secondary);
+  border-radius: var(--radius-l);
+  border: 1px solid var(--background-modifier-border);
+}
+
+.snapshot-sync-overview-text {
+  flex: 1 1 180px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.snapshot-sync-live {
+  font-weight: var(--font-semibold);
+}
+
+.snapshot-sync-live::before {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex: none;
+  background: var(--interactive-accent);
+}
+
+.snapshot-sync-live[data-state="error"]::before {
+  background: var(--text-error);
+}
+
+.snapshot-sync-live[data-state="pending"]::before,
+.snapshot-sync-live[data-state="conflict"]::before {
+  background: var(--color-orange);
+}
+
+.snapshot-sync-subtitle,
+.snapshot-sync-direction div div,
+.snapshot-sync-directions summary {
+  color: var(--text-muted);
+  font-size: var(--font-ui-small);
+  margin-top: 4px;
+}
+
+.snapshot-sync-nav {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 3px;
+  padding: 4px;
+  background: var(--background-secondary);
+  border-radius: var(--radius-m);
+}
+
+.snapshot-sync-nav button {
+  justify-content: center;
+  padding: 8px 0;
+  height: auto;
+  min-width: 0;
+  color: var(--text-muted);
+  background: transparent;
+  box-shadow: none;
+  border: 0;
+  font-size: var(--font-ui-small);
+}
+
+.snapshot-sync-nav button:hover {
+  background: var(--background-modifier-hover);
+}
+
+.snapshot-sync-nav button[aria-pressed="true"] {
+  color: var(--text-accent);
+  background: var(--background-primary);
+  box-shadow: var(--input-shadow);
+  font-weight: var(--font-semibold);
+}
+
+.snapshot-sync-nav button span:first-child,
+.snapshot-sync-find span {
+  display: flex;
+  --icon-size: 16px;
+}
+
+.snapshot-sync-find {
+  position: relative;
+  margin: 12px 0 20px;
+}
+
+.snapshot-sync-find span {
+  position: absolute;
+  inset-inline-start: 12px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--text-muted);
+  pointer-events: none;
+}
+
+.snapshot-sync-find input[type="search"] {
+  width: 100%;
+  padding-inline-start: 36px;
+  height: 38px;
+  background-image: none;
+}
+
+.snapshot-sync-group h3 {
+  margin: 22px 0 8px;
+  font-size: var(--font-ui-medium);
+  font-weight: var(--font-semibold);
+}
+
+.snapshot-sync-fields {
+  padding: 0 14px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-m);
+}
+
+.snapshot-sync-fields .setting-item {
+  padding: 12px 0;
+  gap: 10px;
+}
+
+.snapshot-sync-fields .setting-item-info {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.snapshot-sync-fields .setting-item-control {
+  min-width: 0;
+}
+
+.snapshot-sync-fields .setting-item-control :is(input, select) {
+  max-width: 100%;
+}
+
+.snapshot-sync-fields input[type="number"] {
+  width: 8em;
+}
+
+.snapshot-sync-source-path {
+  overflow-wrap: anywhere;
+  color: var(--text-accent);
+}
+
+.snapshot-sync-direction {
+  padding: 12px;
+  border-radius: var(--radius-m);
+  border: 1px solid var(--background-modifier-border);
+  cursor: pointer;
+}
+
+.snapshot-sync-direction:has(input:checked) {
+  background-color: var(--background-modifier-hover);
+  border-color: var(--interactive-accent);
+}
+
+.snapshot-sync-directions summary {
+  cursor: pointer;
+  margin-inline-start: 10px;
+}
+
+.snapshot-sync-directions {
+  display: grid;
+  gap: 10px;
+}
+
+.snapshot-sync-modal-summary {
+  overflow-wrap: anywhere;
+}
+
+.snapshot-sync-modal-actions,
+.snapshot-sync-history-tabs {
+  flex-wrap: wrap;
+}
+
+@container (max-width: 490px) {
+  .snapshot-sync-nav button {
+    flex-direction: column;
+    gap: 5px;
+  }
+
+  .snapshot-sync-quick {
+    width: 100%;
+    margin-top: 6px;
+  }
+
+  .snapshot-sync-quick button,
+  .snapshot-sync-history-actions button {
+    flex: 1;
+  }
+
+  .snapshot-sync-fields .setting-item:has(input:not([type="checkbox"]), select) {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 6px;
+  }
+
+  .snapshot-sync-fields .setting-item-control :is(input:not([type="checkbox"]), select) {
+    width: 100%;
+  }
+
+  .snapshot-sync-fields .setting-item-control:has(.checkbox-container) {
+    flex: none;
+  }
+
+  .snapshot-sync-history-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .snapshot-sync-history-toolbar > * {
+    flex: 1 1 100%;
+  }
+
+  .snapshot-sync-history-list {
+    max-height: 50vh;
+  }
+
+  .snapshot-sync-quick button,
+  .snapshot-sync-fields button,
+  .snapshot-sync-history-actions button,
+  .snapshot-sync-modal-actions button {
+    min-height: 40px;
+    height: auto;
+    white-space: normal;
+  }
+}

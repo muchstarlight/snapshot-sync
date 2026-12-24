@@ -13,6 +13,29 @@ export class SyncConfirmModal extends Modal {
     super(app);
   }
 
+  static confirmCleanup(app: App, keep: number, signal: AbortSignal): Promise<boolean> {
+    if (signal.aborted) return Promise.resolve(false);
+    return new Promise(resolve => {
+      const modal = new Modal(app);
+      let confirmed = false;
+      const close = () => modal.close();
+      modal.onClose = () => {
+        signal.removeEventListener("abort", close);
+        resolve(confirmed);
+      };
+      signal.addEventListener("abort", close, { once: true });
+      modal.setTitle("清理云端存储？");
+      modal.contentEl.createEl("p", { text: `保留最近 ${keep} 个快照和当前快照。其余快照及失去引用的分块将永久删除。` });
+      const actions = modal.contentEl.createDiv({ cls: "snapshot-sync-modal-actions" });
+      actions.createEl("button", { text: "取消" }).onclick = close;
+      actions.createEl("button", { text: "确认清理", cls: "mod-warning" }).onclick = () => {
+        confirmed = true;
+        close();
+      };
+      modal.open();
+    });
+  }
+
   static ask(app: App, plan: MergePlan, reasons: string[], signal?: AbortSignal): Promise<boolean> {
     if (signal?.aborted) return Promise.resolve(false);
     return new Promise(resolve => {

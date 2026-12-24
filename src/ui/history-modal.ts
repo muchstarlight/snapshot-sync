@@ -25,6 +25,7 @@ function isPreviewable(path: string, size: number): boolean {
 }
 
 function formatBucketLabel(bucket: string): string {
+  if (bucket.startsWith("switch-")) return `切换仓库前备份 · ${bucket.slice(7)}`;
   if (bucket.startsWith("restore-")) return `恢复前备份 · ${bucket.slice(8)}`;
   if (bucket.startsWith("rollback-")) return `整库回退前备份 · ${bucket.slice(9)}`;
   return `冲突归档 · ${bucket}`;
@@ -395,7 +396,7 @@ export class HistoryModal extends Modal {
   }
 
   private async restoreCloudFile(file: FileRecord, mode: "overwrite" | "copy"): Promise<void> {
-    await this.runAction(async () => {
+    await this.runAction(() => this.plugin.runRestore(async () => {
       const engine = new SyncEngine(this.plugin.getSettingsSnapshot(), this.plugin.getVaultIO());
       const result = await engine.restoreSnapshotFile(file, mode, {
         onLocalWrite: path => this.plugin.suppressLocalWrite(path),
@@ -404,11 +405,11 @@ export class HistoryModal extends Modal {
       this.localEntries = null;
       const backupNote = result.backupPath ? "（原文件已自动备份至历史目录）" : "";
       new Notice(`已恢复：${result.restoredPath}${backupNote}`);
-    });
+    }));
   }
 
   private async executeFullRollback(snapshot: SnapshotSummary): Promise<void> {
-    await this.runAction(async () => {
+    await this.runAction(() => this.plugin.runRestore(async () => {
       const engine = new SyncEngine(this.plugin.getSettingsSnapshot(), this.plugin.getVaultIO());
       const notice = new Notice("正在准备整库回退...", 0);
       try {
@@ -423,11 +424,11 @@ export class HistoryModal extends Modal {
       } finally {
         notice.hide();
       }
-    });
+    }));
   }
 
   private async restoreLocalEntry(entry: LocalHistoryEntry, mode: "overwrite" | "copy"): Promise<void> {
-    await this.runAction(async () => {
+    await this.runAction(() => this.plugin.runRestore(async () => {
       const vaultIO = this.plugin.getVaultIO();
       const bytes = await vaultIO.readFile(entry.archivePath);
       const d = new Date();
@@ -445,6 +446,6 @@ export class HistoryModal extends Modal {
       this.localEntries = null;
       const backupNote = result.backupPath ? "（原文件已自动备份至历史目录）" : "";
       new Notice(`已恢复：${result.restoredPath}${backupNote}`);
-    });
+    }));
   }
 }

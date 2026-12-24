@@ -7,6 +7,7 @@ import {
   createKeyVerifyToken, CryptoKeyMismatchError, deriveAesKey, packBlob, sha256Hex, unpackBlob, verifyKeyToken,
 } from "./crypto";
 import { CloudLockManager, CloudSyncChangedError } from "./lock";
+import { previewDirection, sourceChanged, sourceIdentity, type Direction, type SourcePreview } from "./sync-source";
 import { computeMergePlan, equalContent, needsSafetyConfirmation } from "./merge";
 import type { FileRecord, LocalSyncState, MergePlan, PluginSettings, SnapshotIndex, SyncResult } from "./types";
 import { archivePath, conflictCopyPath, isFileRecord, type VaultIO } from "./vault-io";
@@ -30,6 +31,9 @@ export function createBackend(settings: PluginSettings): CloudBackend {
 
 export interface SyncHooks {
   onProgress?: (message: string) => void;
+  fullCheck?: boolean;
+  onSelectDirection?: (preview: SourcePreview) => Promise<Direction | null>;
+  isCurrent?: () => boolean;
   onConfirm?: (plan: MergePlan, reasons: string[]) => Promise<boolean>;
   onLocalWrite?: (path: string) => void;
 }
@@ -76,6 +80,11 @@ async function runPool<T>(items: readonly T[], concurrency: number, fn: (item: T
   }));
   const failure = workers.find(worker => worker.status === "rejected");
   if (failure) throw failure.reason;
+}
+
+function sameSet(a: string[], b: string[]): boolean {
+  const paths = new Set(b);
+  return a.length === b.length && a.every(path => paths.has(path));
 }
 
 function sameFiles(a: FileRecord[], b: FileRecord[], compareMtime = false): boolean {
@@ -165,7 +174,8 @@ export class SyncEngine {
 
   async preflight(): Promise<{ remoteId: string | null; hasRemoteChanges: boolean }> {
     const [state, { remoteId }] = await Promise.all([this.vaultIO.loadState(), this.readRef()]);
-    return { remoteId, hasRemoteChanges: remoteId !== state.lastSyncedId };
+    const changed = sourceChanged(state, await sourceIdentity(this.settings), remoteId);
+    return { remoteId, hasRemoteChanges: changed || remoteId !== state.lastSyncedId };
   }
 
   private excludedPaths(scan: VaultScan, records: Pick<FileRecord, "path" | "size">[]): Set<string> {
@@ -180,18 +190,40 @@ export class SyncEngine {
 
   async sync(hooks: SyncHooks = {}): Promise<SyncResult> {
     const key = await this.deriveKey();
-    const state = await this.vaultIO.loadState();
-    const cache = state.chunkSizeBytes === undefined || state.chunkSizeBytes === this.settings.chunkSizeBytes ? state.statCache : {};
-    hooks.onProgress?.("正在扫描本地库");
-    let scan = await this.vaultIO.scanVault(this.settings, cache);
+    const previous = await this.vaultIO.loadState();
+    const sourceId = await sourceIdentity(this.settings);
     const latest = await this.readRef();
+    const switching = sourceChanged(previous, sourceId, latest.remoteId);
+    const state: LocalSyncState = switching
+      ? { version: 1, sourceId, deviceId: previous.deviceId, lastSyncedId: null, lastSyncedFiles: [], statCache: {} }
+      : { ...previous, sourceId };
+    const fullCheck = hooks.fullCheck || switching;
+    const cache = !fullCheck && state.chunkSizeBytes === this.settings.chunkSizeBytes ? state.statCache : {};
+    hooks.onProgress?.(fullCheck ? "正在完整校验本地文件" : "正在扫描本地库");
+    let scan = await this.vaultIO.scanVault(this.settings, cache);
+    let direction: Direction | undefined;
+    if (switching && latest.remoteId) {
+      if (!hooks.onSelectDirection) throw new Error("同步来源已变化，请手动点击「立即同步」选择方向");
+      const snapshot = await this.readIndex(indexKey(latest.remoteId), key);
+      const excluded = this.excludedPaths(scan, snapshot.files);
+      const included = (file: FileRecord) => !excluded.has(file.path);
+      const local = scan.files.filter(included);
+      const remote = snapshot.files.filter(included);
+      const choice = await hooks.onSelectDirection({
+        upload: previewDirection("upload", local, remote),
+        download: previewDirection("download", local, remote),
+      });
+      if (!choice) throw new SyncCancelledError();
+      direction = choice;
+      this.assertCurrent(hooks);
+    }
     const base = state.lastSyncedFiles;
     const deferred = state.deferredRemoteFiles ?? [];
     const knownFiles = new Map([...base, ...deferred].map(file => [file.path, file]));
     const initiallyExcluded = this.excludedPaths(scan, [...knownFiles.values()]);
-    if (latest.remoteId === state.lastSyncedId && deferred.every(file => initiallyExcluded.has(file.path)) &&
+    if (!switching && latest.remoteId === state.lastSyncedId && deferred.every(file => initiallyExcluded.has(file.path)) &&
       sameFiles(scan.files.filter(file => !initiallyExcluded.has(file.path)), base.filter(file => !initiallyExcluded.has(file.path)))) {
-      if (state.chunkSizeBytes !== this.settings.chunkSizeBytes || JSON.stringify(state.statCache) !== JSON.stringify(scan.nextStatCache)) {
+      if (previous.sourceId !== sourceId || state.chunkSizeBytes !== this.settings.chunkSizeBytes || JSON.stringify(state.statCache) !== JSON.stringify(scan.nextStatCache)) {
         await this.saveState(state, latest.remoteId, base, scan, hooks);
       }
       return unchanged(latest.remoteId, scan.skippedLarge);
@@ -201,6 +233,16 @@ export class SyncEngine {
     await lock.acquire(state.deviceId);
     try {
       const ref = await this.readRef();
+      if (ref.remoteId !== latest.remoteId && (switching || !previous.sourceId)) {
+        throw new Error("云端快照已变化，请重新同步并核对");
+      }
+      if (direction) {
+        const fresh = await this.vaultIO.scanVault(this.settings, {});
+        if (!sameFiles(scan.files, fresh.files, true) || !sameSet(scan.skippedLarge, fresh.skippedLarge)) {
+          throw new Error("预览期间本地文件已变化，请重新确认同步方向");
+        }
+        scan = fresh;
+      }
       const remoteIndex = ref.remoteId ? await this.readIndex(indexKey(ref.remoteId), key) : null;
       const remote = remoteIndex?.files ?? [];
       const byPath = new Map([...base, ...remote].map(file => [file.path, file]));
@@ -213,19 +255,21 @@ export class SyncEngine {
 
       for (let pass = 0; ; pass++) {
         const included = (file: FileRecord) => !excluded.has(file.path);
-        plan = computeMergePlan({
+        plan = direction ? previewDirection(direction, scan.files.filter(included), remote.filter(included)) : computeMergePlan({
           baseFiles: base.filter(included), localFiles: scan.files.filter(included), remoteFiles: remote.filter(included),
           remoteInitialized: remoteIndex !== null, deleteConfirmThreshold: this.settings.confirmDeleteThreshold,
         });
         plan.finalFiles.push(...remote.filter(file => excluded.has(file.path)));
         plan.finalFiles.sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
+        this.assertCurrent(hooks);
+        for (const path of plan.deleteRemotePaths) await this.vaultIO.verifyLocal(path, undefined);
         if (!plan.localChanged && !plan.remoteChanged && !plan.isFirstDualNonEmpty) {
           await this.saveMergedState(state, ref.remoteId, plan, excluded, scan, hooks);
           return unchanged(ref.remoteId, scan.skippedLarge);
         }
 
         const confirmation = needsSafetyConfirmation(plan, this.settings.confirmDeleteThreshold);
-        if (confirmation.needed) {
+        if (!direction && confirmation.needed) {
           const signature = JSON.stringify([confirmation.reasons, plan.deleteLocalPaths, plan.deleteRemotePaths]);
           if (signature !== confirmedSignature) {
             if (!hooks.onConfirm) throw new Error(confirmation.reasons.join(" ") + " 需要人工确认才能继续。");
@@ -239,13 +283,14 @@ export class SyncEngine {
         await this.downloadChunks(plan, downloaded, key);
         await lock.verify();
         hooks.onProgress?.("正在复核本地改动");
-        const checked = await this.vaultIO.scanVault(this.settings, scan.nextStatCache);
+        const checked = await this.vaultIO.scanVault(this.settings, fullCheck ? {} : scan.nextStatCache);
         const checkedExcluded = this.excludedPaths(checked, referenceFiles);
         const stable = sameFiles(scan.files, checked.files, true) &&
           excluded.size === checkedExcluded.size && [...excluded].every(path => checkedExcluded.has(path));
         scan = checked;
         excluded = checkedExcluded;
         if (stable) break;
+        if (direction) throw new Error("预览期间本地文件已变化，请重新确认同步方向");
         if (pass >= 3) throw new Error("同步期间本地文件持续变动，请暂停编辑后重试");
       }
       if (plan.uploadFiles.some(file => file.chunks.some(hash => !knownChunks.has(hash)))) {
@@ -253,7 +298,9 @@ export class SyncEngine {
       }
 
       hooks.onProgress?.("正在写入本地变更");
-      await this.applyLocalChanges(plan, downloaded, hooks);
+      this.assertCurrent(hooks);
+      if ((await this.readRef()).remoteId !== ref.remoteId) throw new CloudSyncChangedError();
+      await this.applyLocalChanges(plan, downloaded, hooks, scan.files, direction === "download");
       let snapshotId = ref.remoteId;
       if (plan.remoteChanged || !snapshotId) {
         hooks.onProgress?.("正在发布云端快照");
@@ -263,14 +310,13 @@ export class SyncEngine {
         };
         index.id = await sha256Hex(encoder.encode(JSON.stringify(index)));
         await this.backend.putObject(indexKey(index.id), await packBlob(encoder.encode(JSON.stringify(index)), key));
+        this.assertCurrent(hooks);
+        for (const path of plan.deleteRemotePaths) await this.vaultIO.verifyLocal(path, undefined);
         await this.publishRef(index.id, ref, lock);
         snapshotId = index.id;
       }
-      for (const file of plan.downloadFiles) {
-        delete scan.nextStatCache[file.path];
-        const stat = await this.vaultIO.statFile(file.path);
-        if (stat?.size === file.size) scan.nextStatCache[file.path] = { ...stat, hash: file.hash, chunks: file.chunks };
-      }
+      // Never associate a freshly observed mtime with unverified downloaded bytes.
+      for (const file of plan.downloadFiles) delete scan.nextStatCache[file.path];
       for (const path of plan.deleteLocalPaths) delete scan.nextStatCache[path];
       await this.saveMergedState(state, snapshotId, plan, excluded, scan, hooks);
       return {
@@ -282,6 +328,10 @@ export class SyncEngine {
     } finally {
       await lock.release();
     }
+  }
+
+  private assertCurrent(hooks: SyncHooks): void {
+    if (hooks.isCurrent && !hooks.isCurrent()) throw new Error("同步设置已变化，请重新同步");
   }
 
   private saveMergedState(state: LocalSyncState, id: string | null, plan: MergePlan, excluded: Set<string>, scan: VaultScan, hooks: SyncHooks) {
@@ -354,11 +404,23 @@ export class SyncEngine {
     return data;
   }
 
-  private async applyLocalChanges(plan: MergePlan, chunks: Map<string, Uint8Array>, hooks: SyncHooks): Promise<void> {
+  private async applyLocalChanges(
+    plan: MergePlan, chunks: Map<string, Uint8Array>, hooks: SyncHooks, localFiles: FileRecord[], backup: boolean,
+  ): Promise<void> {
+    const before = new Map(localFiles.map(file => [file.path, file]));
     const timestamp = formatTimestamp(new Date());
+    const guard = async (path: string) => {
+      const bytes = await this.vaultIO.verifyLocal(path, before.get(path));
+      if (backup && bytes) {
+        await this.vaultIO.archiveFile(this.settings.historyDir, "switch-" + timestamp, path, bytes);
+        await this.vaultIO.verifyLocal(path, before.get(path));
+      }
+      this.assertCurrent(hooks);
+      hooks.onLocalWrite?.(path);
+    };
     for (const { path, archivedSide, local } of plan.conflicts) {
       if (!archivedSide) continue;
-      const bytes = archivedSide === local ? await this.vaultIO.readFile(path) : await this.assemble(archivedSide, chunks);
+      const bytes = archivedSide === local ? (await this.vaultIO.verifyLocal(path, local))! : await this.assemble(archivedSide, chunks);
       hooks.onLocalWrite?.(archivePath(this.settings.historyDir, timestamp, path));
       await this.vaultIO.archiveFile(this.settings.historyDir, timestamp, path, bytes);
       if (this.settings.generateConflictCopy) {
@@ -368,11 +430,11 @@ export class SyncEngine {
     }
     for (const file of plan.downloadFiles) {
       const bytes = await this.assemble(file, chunks);
-      hooks.onLocalWrite?.(file.path);
+      await guard(file.path);
       await this.vaultIO.writeFile(file.path, bytes);
     }
     for (const path of plan.deleteLocalPaths) {
-      hooks.onLocalWrite?.(path);
+      await guard(path);
       await this.vaultIO.deleteFile(path, hooks.onLocalWrite);
     }
   }

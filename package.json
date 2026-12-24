@@ -5,6 +5,7 @@
   "license": "MIT",
   "main": "main.js",
   "scripts": {
+    "test": "esbuild tests/sync.test.mjs --bundle --platform=node --alias:obsidian=./tests/obsidian.mjs --outfile=node_modules/.cache/snapshot-sync.test.cjs && node node_modules/.cache/snapshot-sync.test.cjs",
     "dev": "node esbuild.config.mjs",
     "build": "tsc -noEmit -skipLibCheck && node esbuild.config.mjs production",
     "typecheck": "tsc -noEmit -skipLibCheck"

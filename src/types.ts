@@ -94,6 +94,7 @@ export interface SnapshotIndex {
 export interface LocalSyncState {
   version: 1;
   deviceId: string;
+  sourceId?: string;
   lastSyncedId: string | null;
   lastSyncedFiles: FileRecord[];
   statCache: Record<string, StatCacheEntry>;

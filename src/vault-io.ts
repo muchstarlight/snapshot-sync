@@ -48,6 +48,7 @@ export function isFileRecord(value: unknown): value is FileRecord {
 
 function isLocalState(value: unknown): value is LocalSyncState {
   return isRecord(value) && value.version === 1 && typeof value.deviceId === "string" && !!value.deviceId &&
+    (value.sourceId === undefined || (typeof value.sourceId === "string" && /^[a-f0-9]{64}$/.test(value.sourceId))) &&
     (value.lastSyncedId === null || typeof value.lastSyncedId === "string") &&
     Array.isArray(value.lastSyncedFiles) && value.lastSyncedFiles.every(isFileRecord) &&
     isRecord(value.statCache) && Object.values(value.statCache).every(isCacheEntry) &&
@@ -68,6 +69,11 @@ export class VaultIO {
   private readonly adapter: Vault["adapter"];
   private readonly configDir: string;
   private readonly statePath: string;
+  private invalidated = new Set<string>();
+
+  invalidate(path: string): void {
+    this.invalidated.add(normalizePath(path));
+  }
 
   constructor(vault: Vault) {
     this.adapter = vault.adapter;
@@ -84,6 +90,7 @@ export class VaultIO {
       } catch (error) {
         if (!(error instanceof SyntaxError)) throw error;
       }
+      throw new Error("同步记录损坏，已停止自动合并。请检查或恢复 sync-state.json");
     }
     return { version: 1, deviceId: randomHex(8), lastSyncedId: null, lastSyncedFiles: [], statCache: {} };
   }
@@ -91,7 +98,15 @@ export class VaultIO {
   async saveState(state: LocalSyncState, suppress?: (path: string) => void): Promise<void> {
     await this.ensureDirectory(parentPath(this.statePath));
     suppress?.(this.statePath);
-    await this.adapter.write(this.statePath, JSON.stringify(state));
+    const pending = this.invalidated;
+    this.invalidated = new Set();
+    for (const path of pending) delete state.statCache[path];
+    try {
+      await this.adapter.write(this.statePath, JSON.stringify(state));
+    } catch (error) {
+      for (const path of pending) this.invalidated.add(path);
+      throw error;
+    }
   }
 
   async loadPathFilter(settings: PluginSettings): Promise<PathFilter> {
@@ -127,7 +142,7 @@ export class VaultIO {
         }
         const cached = Object.hasOwn(statCache, path) ? statCache[path] : undefined;
         let entry: StatCacheEntry;
-        if (cached && cached.size === stat.size && cached.mtime === stat.mtime) {
+        if (!this.invalidated.has(path) && cached && cached.size === stat.size && cached.mtime === stat.mtime) {
           entry = cached;
         } else {
           const data = await this.readFile(path);
@@ -161,8 +176,19 @@ export class VaultIO {
     await this.adapter.mkdir(path);
   }
 
+  async verifyLocal(path: string, expected: FileRecord | undefined): Promise<Uint8Array | undefined> {
+    if (!await this.exists(path)) {
+      if (!expected) return;
+    } else if (expected) {
+      const data = await this.readFile(path);
+      if (data.length === expected.size && await sha256Hex(data) === expected.hash) return data;
+    }
+    throw new Error(`本地文件在同步期间发生变化，请重新同步：${path}`);
+  }
+
   async writeFile(path: string, data: Uint8Array): Promise<void> {
     await this.ensureDirectory(parentPath(path));
+    this.invalidate(path);
     await this.adapter.writeBinary(path, toArrayBuffer(data));
   }
 

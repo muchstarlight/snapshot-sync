@@ -4,6 +4,7 @@ import { SyncCancelledError, SyncEngine, type SyncHooks } from "./engine";
 import { normalizePath, PathFilter } from "./ignore";
 import { CloudSyncChangedError } from "./lock";
 import { DEFAULT_SETTINGS, type PluginSettings, type SyncStatus } from "./types";
+import { SourceModal } from "./ui/source-modal";
 import { SyncConfirmModal } from "./ui/confirm-modal";
 import { HistoryModal } from "./ui/history-modal";
 import { SnapshotSyncSettingTab } from "./ui/settings-tab";
@@ -24,9 +25,9 @@ export default class SnapshotSyncPlugin extends Plugin {
   private filterRevision = 0;
   private filterSettings = "";
   private dirty = false;
-  private syncInProgress = false;
+  private task?: "sync" | "gc" | "restore";
+  private settingsRevision = 0;
   private rerunPending = false;
-  private gcInProgress = false;
   private quietTimer?: number;
   private maxWaitTimer?: number;
   private lastFocusCheck = -Infinity;
@@ -53,6 +54,7 @@ export default class SnapshotSyncPlugin extends Plugin {
     }
     this.setStatus("idle");
     this.addCommand({ id: "sync-now", name: "立即同步", callback: () => void this.runSync(true) });
+    this.addCommand({ id: "verify-sync", name: "完整校验并同步", callback: () => void this.syncNow(true) });
     this.addCommand({ id: "check-cloud-updates", name: "检查云端更新", callback: () => void this.checkCloud(true) });
     this.addCommand({ id: "open-history", name: "浏览与恢复历史快照", callback: () => this.openHistoryModal() });
     this.addCommand({ id: "export-config", name: "导出同步配置（.zip）", callback: () => void this.exportConfig() });
@@ -98,13 +100,14 @@ export default class SnapshotSyncPlugin extends Plugin {
   }
 
   async importConfig(onImported?: () => void): Promise<void> {
-    if (this.syncInProgress || this.gcInProgress) {
+    if (this.task) {
       new Notice("快照同步正在执行中，请完成后再导入配置");
       return;
     }
     try {
       const picked = await pickConfigFile();
       if (!picked) return;
+      if (this.task) throw new Error("请等当前任务完成后再导入");
       const imported = parseConfigFile(picked.filename, picked.bytes);
       this.settings = imported;
       await this.saveSettings();
@@ -116,7 +119,7 @@ export default class SnapshotSyncPlugin extends Plugin {
   }
 
   openHistoryModal(): void {
-    if (this.syncInProgress || this.gcInProgress) {
+    if (this.task) {
       new Notice("快照同步正在执行中，请完成后再操作历史恢复");
       return;
     }
@@ -137,11 +140,12 @@ export default class SnapshotSyncPlugin extends Plugin {
 
   markLocalDirty(autoSchedule = true): void {
     this.dirty = true;
-    if (!this.syncInProgress && !this.gcInProgress) this.setStatus("pending");
+    if (!this.task) this.setStatus("pending");
     if (autoSchedule && this.settings.enabled) this.scheduleSync();
   }
 
   async saveSettings(): Promise<void> {
+    this.settingsRevision++;
     const settings = this.copySettings();
     const refreshing = this.filterSettings !== this.pathFilterSettings() ? this.refreshPathFilter() : undefined;
     if (!settings.enabled) this.clearSyncTimers();
@@ -177,11 +181,13 @@ export default class SnapshotSyncPlugin extends Plugin {
     }
     const paths = [normalizePath(file.path)];
     if (oldPath !== undefined) paths.push(normalizePath(oldPath));
+    for (const path of paths) this.vaultIO.invalidate(path);
+    if (paths.length === 1 && this.suppressedPaths.delete(paths[0])) return;
     if (paths.includes(".syncignore")) void this.refreshPathFilter();
     if (!this.settings.enabled || !paths.some(path => !this.suppressedPaths.has(path) &&
       (path === ".syncignore" || !this.pathFilter.shouldSkipPath(file instanceof TFolder ? `${path}/` : path)))) return;
     this.dirty = true;
-    if (!this.syncInProgress && !this.gcInProgress) this.setStatus("pending");
+    if (!this.task) this.setStatus("pending");
     this.scheduleSync();
   }
 
@@ -208,7 +214,7 @@ export default class SnapshotSyncPlugin extends Plugin {
   }
 
   private async checkCloud(manual: boolean): Promise<void> {
-    if (this.syncInProgress || this.gcInProgress) {
+    if (this.task) {
       if (manual) new Notice("快照同步正在执行中，请稍候");
       return;
     }
@@ -230,19 +236,46 @@ export default class SnapshotSyncPlugin extends Plugin {
     if (this.shouldFlush()) void this.runSync(false, true);
   }
 
-  private async runSync(manual = false, exiting = false): Promise<void> {
+  async runRestore(restore: () => Promise<void>): Promise<void> {
+    if (this.task) throw new Error("请先等待当前任务完成");
+    this.task = "restore";
     this.clearSyncTimers();
-    if (this.syncInProgress || this.gcInProgress) {
-      this.rerunPending = true;
+    this.setStatus("syncing", "正在恢复文件");
+    try {
+      await restore();
+      this.setStatus(this.dirty ? "pending" : "idle");
+    } catch (error) {
+      this.setStatus("error", "恢复未完成，请核对本地文件");
+      throw error;
+    } finally {
+      this.task = undefined;
+      this.runPendingSync();
+    }
+  }
+
+  syncNow(fullCheck = false): Promise<void> {
+    return this.runSync(true, false, fullCheck);
+  }
+
+  private async runSync(manual = false, exiting = false, fullCheck = false): Promise<void> {
+    this.clearSyncTimers();
+    if (this.task) {
+      if (manual) new Notice("请先等待当前任务完成");
+      else if (this.task !== "restore") this.rerunPending = true;
       return;
     }
-    this.syncInProgress = true;
+    this.task = "sync";
     const wasDirty = this.dirty;
     this.dirty = false;
     this.setStatus("syncing");
     try {
-      const engine = new SyncEngine(this.copySettings(), this.vaultIO);
+      const revision = this.settingsRevision;
+      const settings = this.copySettings();
+      const engine = new SyncEngine(settings, this.vaultIO);
       const hooks: SyncHooks = {
+        fullCheck,
+        isCurrent: () => revision === this.settingsRevision && (!this.unloaded || exiting),
+        onSelectDirection: manual ? preview => SourceModal.ask(this.app, preview, settings, this.modalLifetime.signal) : undefined,
         onProgress: message => this.setStatus("syncing", message),
         onConfirm: (plan, reasons) => exiting ? Promise.resolve(false) :
           SyncConfirmModal.ask(this.app, plan, reasons, this.modalLifetime.signal),
@@ -268,20 +301,20 @@ export default class SnapshotSyncPlugin extends Plugin {
       }
     } catch (error) {
       this.dirty ||= wasDirty;
-      if (error instanceof SyncCancelledError) this.setStatus(this.dirty ? "pending" : "idle");
+      if (error instanceof SyncCancelledError) this.setStatus("pending");
       else this.reportError(error, "同步失败", !exiting);
     } finally {
-      this.syncInProgress = false;
+      this.task = undefined;
       this.runPendingSync();
     }
   }
 
   async cleanCloudStorage(): Promise<void> {
-    if (this.syncInProgress || this.gcInProgress) {
+    if (this.task) {
       new Notice("快照同步正在执行中，请稍候");
       return;
     }
-    this.gcInProgress = true;
+    this.task = "gc";
     this.setStatus("syncing", "正在清理云端存储");
     try {
       const result = await new SyncEngine(this.copySettings(), this.vaultIO).gc(message => this.setStatus("syncing", message));
@@ -292,7 +325,7 @@ export default class SnapshotSyncPlugin extends Plugin {
     } catch (error) {
       this.reportError(error, "云端清理失败", true);
     } finally {
-      this.gcInProgress = false;
+      this.task = undefined;
       this.runPendingSync();
     }
   }

@@ -25,7 +25,7 @@ Use strict TypeScript, two-space indentation, double quotes, and semicolons. Use
 
 ## Testing Guidelines
 
-There is no automated test suite or coverage threshold. Run `npm run build` and verify affected behavior in Obsidian.
+Run `npm test` for Node regression tests in `tests/sync.test.mjs`. The suite uses in-memory vaults and cloud storage. No coverage threshold is configured. Run `npm run build` and verify affected behavior in Obsidian.
 
 For sync changes, point two test vaults at the same isolated remote path. Sync a note between them, edit it independently in both, then sync again. Check that both versions remain recoverable and test restoration from history. Use separate remote paths for encrypted and unencrypted tests.
 

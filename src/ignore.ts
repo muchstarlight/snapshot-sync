@@ -52,8 +52,8 @@ export class PathFilter {
   constructor(settings: Pick<PluginSettings, "historyDir" | "syncObsidianConfig">, syncIgnoreText = "", configDir = "") {
     this.configDir = normalizePath(configDir);
     this.excludedPaths = new Set(this.configDir ? [
-      `${this.configDir}/plugins/cas-snapshot-sync/sync-state.json`,
-      `${this.configDir}/plugins/snapshot-sync/sync-state.json`,
+      `${this.configDir}/plugins/cas-snapshot-sync`,
+      `${this.configDir}/plugins/snapshot-sync`,
       `${this.configDir}/workspace.json`,
       `${this.configDir}/workspace-mobile.json`,
     ] : []);

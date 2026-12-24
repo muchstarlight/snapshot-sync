@@ -13,8 +13,7 @@ const remoteConflictLeadMs = 7 * 60 * 1000;
 
 export function equalContent(a: FileRecord | undefined, b: FileRecord | undefined): boolean {
   if (!a || !b) return a === b;
-  return a.size === b.size && a.hash === b.hash && a.chunks.length === b.chunks.length &&
-    a.chunks.every((chunk, index) => chunk === b.chunks[index]);
+  return a.size === b.size && a.hash === b.hash;
 }
 
 function classify(base: FileRecord | undefined, file: FileRecord | undefined): Delta {
@@ -29,8 +28,8 @@ function changesContent(delta: Delta): boolean {
 function decideConflict(
   path: string, base: FileRecord | undefined, local: FileRecord | undefined, remote: FileRecord | undefined,
 ): ConflictDecision {
-  if (!local) return { path, base, remote, type: "local-deleted-remote-modified", winner: "remote" };
-  if (!remote) return { path, base, local, type: "local-modified-remote-deleted", winner: "local" };
+  if (!local) return { path, base, remote, type: "local-deleted-remote-modified", winner: "local", archivedSide: remote };
+  if (!remote) return { path, base, local, type: "local-modified-remote-deleted", winner: "local", archivedSide: local };
   const remoteWins = local.mtime < remote.mtime - remoteConflictLeadMs;
   return {
     path, base, local, remote, type: "both-modified",
@@ -59,7 +58,8 @@ export function computeMergePlan({ baseFiles, localFiles, remoteFiles, remoteIni
     let final: FileRecord | undefined;
 
     if (equalContent(local, remote)) {
-      final = local && remote && remote.mtime > local.mtime ? remote : local;
+      // Keep the published chunk layout when only metadata or block size differs.
+      final = remote && local && local.mtime > remote.mtime ? { ...remote, mtime: local.mtime } : remote;
     } else if (localChanged && remoteChanged) {
       const conflict = decideConflict(path, base, local, remote);
       plan.conflicts.push(conflict);

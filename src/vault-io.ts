@@ -176,6 +176,17 @@ export class VaultIO {
     await this.adapter.mkdir(path);
   }
 
+  async prepareDownloadFolder(): Promise<string> {
+    const dir = parentPath(this.statePath) + "/downloads";
+    await this.ensureDirectory(dir);
+    return dir;
+  }
+
+  async removeTemporaryFile(path: string): Promise<void> {
+    this.invalidated.delete(path);
+    if (await this.adapter.exists(path)) await this.adapter.remove(path);
+  }
+
   async verifyLocal(path: string, expected: FileRecord | undefined): Promise<Uint8Array | undefined> {
     if (!await this.exists(path)) {
       if (!expected) return;

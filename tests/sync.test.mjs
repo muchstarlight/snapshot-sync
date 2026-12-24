@@ -196,3 +196,83 @@ test("an edit between scan and local delete aborts the operation", async () => {
   } }), /本地文件/);
   assert.equal(await b.adapter.read("note.md"), "edit");
 });
+
+test("full restore checks every file before modifying any note and releases staged chunks", async () => {
+  const remote = cloud();
+  const source = vault({ "A.md": "original", "Z.bin": "seed" });
+  // Distinct chunks larger in total than the in-memory limit.
+  const data = new Uint8Array(10 * 1024 * 1024);
+  for (let i = 0; i < 10; i++) data[i * 1024 * 1024] = i;
+  source.files.get("Z.bin").bytes = data;
+  await source.engine(remote).sync();
+  const local = vault({ "A.md": "before", "extra.md": "preserve" });
+  const engine = local.engine(remote);
+  const [snapshot] = await engine.listCloudSnapshots();
+  const broken = structuredClone(snapshot);
+  broken.files[1].hash = "0".repeat(64);
+  let staged = 0;
+  const write = local.adapter.writeBinary;
+  local.adapter.writeBinary = async (path, bytes) => {
+    if (path.endsWith(".tmp")) staged++;
+    await write(path, bytes);
+  };
+  await assert.rejects(engine.restoreFullSnapshot(broken), /完整性/);
+  assert.ok(staged > 0);
+  assert.equal([...local.files.keys()].some(path => path.endsWith(".tmp")), false);
+  assert.equal(await local.adapter.read("A.md"), "before");
+  assert.equal(await local.adapter.read("extra.md"), "preserve");
+  const result = await engine.restoreFullSnapshot(snapshot);
+  assert.deepEqual(result, { restored: 2, deleted: 1, backedUp: 2 });
+  assert.equal(await local.adapter.read("A.md"), "original");
+  assert.deepEqual(local.files.get("Z.bin").bytes, data);
+  assert.equal([...local.files.keys()].some(path => path.endsWith(".tmp")), false);
+});
+
+test("cloud changes invalidate a pending direction preview", async () => {
+  const { a, b, engine } = await switched();
+  const before = await a.io.loadState();
+  await assert.rejects(engine.sync({ onSelectDirection: async () => {
+    const c = vault({});
+    await c.engine(b, other).sync();
+    await c.adapter.write("new.md", "new");
+    await c.engine(b, other).sync();
+    return "upload";
+  }}), /云端快照已变化/);
+  assert.deepEqual(await a.io.loadState(), before);
+});
+
+test("a missing file in a listing cannot publish a deletion while it still exists", async () => {
+  const a = vault({ "A.md": "base" });
+  const engine = a.engine(cloud());
+  await engine.sync();
+  a.adapter.list = async () => ({ files: [], folders: [] });
+  await assert.rejects(engine.sync(), /本地文件/);
+  assert.equal((await a.io.loadState()).lastSyncedFiles.length, 1);
+});
+
+test("an encrypted repository remains readable after changing the chunk size", async () => {
+  const remote = cloud();
+  const config = { ...settings, enableEncryption: true, passphrase: "test only", chunkSizeBytes: 3 };
+  const a = vault({ "note.md": "notes across chunks" });
+  await a.engine(remote, config).sync();
+  const b = vault({});
+  await assert.rejects(b.engine(remote, { ...config, passphrase: "wrong" }).sync(), /口令/);
+  const engine = b.engine(remote, { ...config, chunkSizeBytes: 5 });
+  assert.equal((await engine.sync()).downloaded, 1);
+  assert.equal(await b.adapter.read("note.md"), "notes across chunks");
+  assert.equal((await engine.sync()).changed, false);
+});
+
+test("a legacy baseline migrates only when the head is known", async () => {
+  const local = vault({ "A.md": "old" });
+  const remote = cloud();
+  await local.engine(remote).sync();
+  const legacy = await local.io.loadState();
+  delete legacy.sourceId;
+  await local.io.saveState(legacy);
+  const b = cloud();
+  await vault({ "B.md": "new" }).engine(b, other).sync();
+  await assert.rejects(local.engine(b, other).sync(), /同步来源/);
+  assert.equal((await local.engine(remote).sync()).changed, false);
+  assert.equal((await local.io.loadState()).sourceId, await sourceIdentity(settings));
+});

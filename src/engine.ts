@@ -6,6 +6,7 @@ import { WebDavBackend } from "./backend/webdav";
 import {
   createKeyVerifyToken, CryptoKeyMismatchError, deriveAesKey, packBlob, sha256Hex, unpackBlob, verifyKeyToken,
 } from "./crypto";
+import { DownloadCache } from "./download-cache";
 import { CloudLockManager, CloudSyncChangedError } from "./lock";
 import { previewDirection, sourceChanged, sourceIdentity, type Direction, type SourcePreview } from "./sync-source";
 import { computeMergePlan, equalContent, needsSafetyConfirmation } from "./merge";
@@ -230,6 +231,7 @@ export class SyncEngine {
     }
 
     const lock = new CloudLockManager(this.backend);
+    const downloaded = new DownloadCache(this.vaultIO, key);
     await lock.acquire(state.deviceId);
     try {
       const ref = await this.readRef();
@@ -248,7 +250,6 @@ export class SyncEngine {
       const byPath = new Map([...base, ...remote].map(file => [file.path, file]));
       const referenceFiles = [...byPath.values()];
       const knownChunks = new Set(remote.flatMap(file => file.chunks));
-      const downloaded = new Map<string, Uint8Array>();
       let excluded = this.excludedPaths(scan, referenceFiles);
       let plan!: MergePlan;
       let confirmedSignature = "";
@@ -280,7 +281,7 @@ export class SyncEngine {
         hooks.onProgress?.("正在上传分块");
         await this.uploadChunks(plan.uploadFiles, knownChunks, key);
         hooks.onProgress?.("正在下载分块");
-        await this.downloadChunks(plan, downloaded, key);
+        await this.downloadChunks(plan, downloaded);
         await lock.verify();
         hooks.onProgress?.("正在复核本地改动");
         const checked = await this.vaultIO.scanVault(this.settings, fullCheck ? {} : scan.nextStatCache);
@@ -327,6 +328,7 @@ export class SyncEngine {
       };
     } finally {
       await lock.release();
+      await downloaded.dispose();
     }
   }
 
@@ -376,26 +378,27 @@ export class SyncEngine {
     });
   }
 
-  private async downloadChunks(plan: MergePlan, downloaded: Map<string, Uint8Array>, key: CryptoKey | null): Promise<void> {
+  private async downloadChunks(plan: MergePlan, downloaded: DownloadCache): Promise<void> {
     const files = [...plan.downloadFiles];
     for (const { archivedSide, remote } of plan.conflicts) {
       if (archivedSide && archivedSide === remote) files.push(archivedSide);
     }
+    await this.fetchChunks(files, downloaded);
+  }
+
+  private async fetchChunks(files: FileRecord[], downloaded: DownloadCache): Promise<void> {
     const hashes = new Set(files.flatMap(file => file.chunks));
-    for (const hash of downloaded.keys()) if (!hashes.has(hash)) downloaded.delete(hash);
     await runPool([...hashes].filter(hash => !downloaded.has(hash)), this.settings.concurrency, async hash => {
       const { data } = await this.backend.getObject(chunkKey(hash));
-      const bytes = await unpackBlob(data, key);
-      if (await sha256Hex(bytes) !== hash) throw new Error(`云端分块哈希校验失败：${hash}`);
-      downloaded.set(hash, bytes);
+      await downloaded.add(hash, data);
     });
   }
 
-  private async assemble(file: FileRecord, chunks: Map<string, Uint8Array>): Promise<Uint8Array> {
+  private async assemble(file: FileRecord, chunks: DownloadCache): Promise<Uint8Array> {
     const data = new Uint8Array(file.size);
     let offset = 0;
     for (const hash of file.chunks) {
-      const chunk = chunks.get(hash);
+      const chunk = await chunks.get(hash);
       if (!chunk || offset + chunk.length > data.length) throw new Error(`快照分块缺失或损坏：${file.path}`);
       data.set(chunk, offset);
       offset += chunk.length;
@@ -405,7 +408,7 @@ export class SyncEngine {
   }
 
   private async applyLocalChanges(
-    plan: MergePlan, chunks: Map<string, Uint8Array>, hooks: SyncHooks, localFiles: FileRecord[], backup: boolean,
+    plan: MergePlan, chunks: DownloadCache, hooks: SyncHooks, localFiles: FileRecord[], backup: boolean,
   ): Promise<void> {
     const before = new Map(localFiles.map(file => [file.path, file]));
     const timestamp = formatTimestamp(new Date());
@@ -515,14 +518,13 @@ export class SyncEngine {
 
   async readSnapshotFile(file: FileRecord): Promise<Uint8Array> {
     const key = await this.deriveKey();
-    const chunks = new Map<string, Uint8Array>();
-    await runPool([...new Set(file.chunks)], this.settings.concurrency, async hash => {
-      const { data } = await this.backend.getObject(chunkKey(hash));
-      const bytes = await unpackBlob(data, key);
-      if (await sha256Hex(bytes) !== hash) throw new Error(`云端分块哈希校验失败：${hash}`);
-      chunks.set(hash, bytes);
-    });
-    return this.assemble(file, chunks);
+    const chunks = new DownloadCache(this.vaultIO, key);
+    try {
+      await this.fetchChunks([file], chunks);
+      return await this.assemble(file, chunks);
+    } finally {
+      await chunks.dispose();
+    }
   }
 
   async restoreSnapshotFile(
@@ -546,10 +548,8 @@ export class SyncEngine {
     hooks: Pick<SyncHooks, "onProgress" | "onLocalWrite"> = {},
   ): Promise<{ restored: number; deleted: number; backedUp: number }> {
     const key = await this.deriveKey();
-    const state = await this.vaultIO.loadState();
-    const cache = state.chunkSizeBytes === undefined || state.chunkSizeBytes === this.settings.chunkSizeBytes ? state.statCache : {};
-    hooks.onProgress?.("正在扫描本地库");
-    const scan = await this.vaultIO.scanVault(this.settings, cache);
+    hooks.onProgress?.("正在复核本地文件");
+    const scan = await this.vaultIO.scanVault(this.settings, {});
     const excluded = this.excludedPaths(scan, snapshot.files);
 
     const localByPath = new Map(scan.files.filter(f => !excluded.has(f.path)).map(f => [f.path, f]));
@@ -559,52 +559,39 @@ export class SyncEngine {
     const toWrite = targetFiles.filter(file => !equalContent(localByPath.get(file.path), file));
     const toDelete = [...localByPath.keys()].filter(path => !targetByPath.has(path));
 
-    const chunkMap = new Map<string, Uint8Array>();
-    const neededHashes = [...new Set(toWrite.flatMap(file => file.chunks))];
-    if (neededHashes.length) {
-      hooks.onProgress?.(`正在下载回退分块（${neededHashes.length} 个）`);
-      await runPool(neededHashes, this.settings.concurrency, async hash => {
-        const { data } = await this.backend.getObject(chunkKey(hash));
-        const bytes = await unpackBlob(data, key);
-        if (await sha256Hex(bytes) !== hash) throw new Error(`云端分块哈希校验失败：${hash}`);
-        chunkMap.set(hash, bytes);
-      });
-    }
+    const chunks = new DownloadCache(this.vaultIO, key);
+    try {
+      hooks.onProgress?.(`正在下载并校验 ${toWrite.length} 个文件`);
+      await this.fetchChunks(toWrite, chunks);
+      // Validate the entire target before modifying notes, without retaining assembled files.
+      for (const file of toWrite) await this.assemble(file, chunks);
 
-    // 校验所有待写入文件完整性后再改动本地磁盘
-    const assembled = new Map<string, Uint8Array>();
-    for (const file of toWrite) {
-      assembled.set(file.path, await this.assemble(file, chunkMap));
-    }
-
-    hooks.onProgress?.("正在备份并回退本地文件");
-    const bucket = `rollback-${formatTimestamp(new Date())}`;
-    let backedUp = 0;
-
-    for (const file of toWrite) {
-      if (await this.vaultIO.exists(file.path)) {
-        const current = await this.vaultIO.readFile(file.path);
-        const backupTarget = archivePath(this.settings.historyDir, bucket, file.path);
-        hooks.onLocalWrite?.(backupTarget);
-        await this.vaultIO.archiveFile(this.settings.historyDir, bucket, file.path, current);
-        backedUp++;
+      hooks.onProgress?.("正在备份并回退本地文件");
+      const bucket = "rollback-" + formatTimestamp(new Date());
+      let backedUp = 0;
+      const backup = async (path: string) => {
+        const expected = localByPath.get(path);
+        const current = await this.vaultIO.verifyLocal(path, expected);
+        if (current) {
+          hooks.onLocalWrite?.(archivePath(this.settings.historyDir, bucket, path));
+          await this.vaultIO.archiveFile(this.settings.historyDir, bucket, path, current);
+          backedUp++;
+          await this.vaultIO.verifyLocal(path, expected);
+        }
+        hooks.onLocalWrite?.(path);
+      };
+      for (const file of toWrite) {
+        const bytes = await this.assemble(file, chunks);
+        await backup(file.path);
+        await this.vaultIO.writeFile(file.path, bytes);
       }
-      hooks.onLocalWrite?.(file.path);
-      await this.vaultIO.writeFile(file.path, assembled.get(file.path)!);
-    }
-
-    for (const path of toDelete) {
-      if (await this.vaultIO.exists(path)) {
-        const current = await this.vaultIO.readFile(path);
-        const backupTarget = archivePath(this.settings.historyDir, bucket, path);
-        hooks.onLocalWrite?.(backupTarget);
-        await this.vaultIO.archiveFile(this.settings.historyDir, bucket, path, current);
-        backedUp++;
+      for (const path of toDelete) {
+        await backup(path);
+        await this.vaultIO.deleteFile(path, hooks.onLocalWrite);
       }
-      hooks.onLocalWrite?.(path);
-      await this.vaultIO.deleteFile(path, hooks.onLocalWrite);
+      return { restored: toWrite.length, deleted: toDelete.length, backedUp };
+    } finally {
+      await chunks.dispose();
     }
-
-    return { restored: toWrite.length, deleted: toDelete.length, backedUp };
   }
 }

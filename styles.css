@@ -291,21 +291,45 @@
   background-image: none;
 }
 
+.snapshot-sync-settings input::placeholder {
+  color: var(--text-muted);
+  opacity: 1;
+}
+
 .snapshot-sync-group h3 {
   margin: 22px 0 8px;
+  color: var(--setting-group-heading-color, var(--text-normal));
   font-size: var(--font-ui-medium);
   font-weight: var(--font-semibold);
 }
 
+/* Obsidian also styles standalone rows as cards. Paint the surface once per group. */
 .snapshot-sync-fields {
-  padding: 0 14px;
-  border: 1px solid var(--background-modifier-border);
-  border-radius: var(--radius-m);
+  padding: 0 var(--setting-items-padding-x, 14px);
+  background-color: var(--setting-items-background, var(--background-primary-alt));
+  border: var(--setting-items-border-width, 1px) solid var(--setting-items-border-color, var(--background-modifier-border));
+  border-radius: var(--setting-items-radius, var(--radius-m));
 }
 
-.snapshot-sync-fields .setting-item {
-  padding: 12px 0;
+.snapshot-sync-settings .snapshot-sync-fields .setting-item {
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  margin: 0;
+  padding: 14px 0;
   gap: 10px;
+}
+
+/* Include the conditional storage and encryption rows, even in filtered results. */
+.snapshot-sync-fields .setting-item:has(~ .setting-item:not([hidden])),
+.snapshot-sync-fields > .setting-item:has(~ div > .setting-item:not([hidden])),
+.snapshot-sync-fields > div:has(~ .setting-item:not([hidden])) > .setting-item {
+  border-bottom: var(--setting-items-divider-width, 1px) solid var(--setting-items-divider-color, var(--background-modifier-border));
+}
+
+.snapshot-sync-fields .setting-item-description {
+  color: var(--text-muted);
 }
 
 .snapshot-sync-fields .setting-item-info {

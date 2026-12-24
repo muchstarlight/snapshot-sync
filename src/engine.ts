@@ -459,20 +459,25 @@ export class SyncEngine {
 
   async gc(onProgress?: (message: string) => void): Promise<{ keptSnapshots: number; deletedIndexes: number; deletedChunks: number }> {
     const key = await this.deriveKey();
-    const { deviceId } = await this.vaultIO.loadState();
+    const state = await this.vaultIO.loadState();
+    const { deviceId } = state;
     const lock = new CloudLockManager(this.backend);
     await lock.acquire(deviceId);
     try {
       onProgress?.("正在读取云端快照列表");
       const { remoteId } = await this.readRef();
+      if (!remoteId || sourceChanged(state, await sourceIdentity(this.settings), remoteId)) {
+        throw new Error("请先同步并确认当前云端仓库，再清理快照");
+      }
       const [listedIndexes, objects] = await Promise.all([this.backend.listObjects("indexes/"), this.backend.listObjects("objects/")]);
       const indexPaths = new Set(listedIndexes.map(object => object.key));
-      if (remoteId) indexPaths.add(indexKey(remoteId));
+      if (!indexPaths.has(indexKey(remoteId))) throw new Error("快照列表未包含当前快照，已停止清理");
       const indexes: SnapshotIndex[] = [];
       await runPool([...indexPaths], this.settings.concurrency, async path => {
         indexes.push(await this.readIndex(path, key));
       });
-      indexes.sort((a, b) => b.createdAt - a.createdAt || a.id.localeCompare(b.id));
+      indexes.sort((a, b) => b.createdAt - a.createdAt ||
+        Number(b.id === remoteId) - Number(a.id === remoteId) || a.id.localeCompare(b.id));
       const keep = new Set(indexes.slice(0, Math.max(1, this.settings.gcKeepSnapshots)).map(index => index.id));
       if (remoteId) keep.add(remoteId);
       const referenced = new Set<string>();
@@ -480,13 +485,18 @@ export class SyncEngine {
         if (!keep.has(index.id)) continue;
         for (const file of index.files) for (const hash of file.chunks) referenced.add(chunkKey(hash));
       }
+      const listedChunks = new Set(objects.map(object => object.key));
+      for (const path of referenced) {
+        if (!listedChunks.has(path)) throw new Error("快照所需分块缺失或列表不完整，已停止清理");
+      }
       const oldIndexes = indexes.filter(index => !keep.has(index.id));
-      const oldObjects = objects.filter(object => !referenced.has(object.key));
+      const oldObjects = objects.filter(object => /^objects\/[a-f0-9]{2}\/[a-f0-9]{62}$/.test(object.key) && !referenced.has(object.key));
       await lock.verify();
       if ((await this.readRef()).remoteId !== remoteId) throw new CloudSyncChangedError("清理期间云端快照已变化，请重试");
       onProgress?.("正在清理过期快照索引");
       await runPool(oldIndexes, this.settings.concurrency, index => this.backend.deleteObject(indexKey(index.id)));
       await lock.verify();
+      if ((await this.readRef()).remoteId !== remoteId) throw new CloudSyncChangedError("清理期间云端快照已变化，请重试");
       onProgress?.("正在清理孤儿分块对象");
       await runPool(oldObjects, this.settings.concurrency, object => this.backend.deleteObject(object.key));
       return { keptSnapshots: keep.size, deletedIndexes: oldIndexes.length, deletedChunks: oldObjects.length };
@@ -504,7 +514,8 @@ export class SyncEngine {
     await runPool([...indexPaths], this.settings.concurrency, async path => {
       indexes.push(await this.readIndex(path, key));
     });
-    indexes.sort((a, b) => b.createdAt - a.createdAt || a.id.localeCompare(b.id));
+    indexes.sort((a, b) => b.createdAt - a.createdAt ||
+      Number(b.id === remoteId) - Number(a.id === remoteId) || a.id.localeCompare(b.id));
     return indexes.map(index => ({
       id: index.id,
       parentId: index.parentId,
@@ -532,6 +543,7 @@ export class SyncEngine {
     mode: "overwrite" | "copy",
     hooks: Pick<SyncHooks, "onLocalWrite"> = {},
   ): Promise<{ restoredPath: string; backupPath?: string }> {
+    const original = mode === "overwrite" ? await this.vaultIO.contentHash(file.path) : undefined;
     const bytes = await this.readSnapshotFile(file);
     return this.vaultIO.restoreBytesToVault(
       file.path,
@@ -540,6 +552,7 @@ export class SyncEngine {
       this.settings.historyDir,
       formatTimestamp(new Date()),
       hooks.onLocalWrite,
+      original,
     );
   }
 

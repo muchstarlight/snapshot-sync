@@ -269,6 +269,10 @@ export class VaultIO {
     return entries;
   }
 
+  async contentHash(path: string): Promise<string | null> {
+    return await this.exists(path) ? sha256Hex(await this.readFile(path)) : null;
+  }
+
   async restoreBytesToVault(
     origPath: string,
     bytes: Uint8Array,
@@ -276,14 +280,20 @@ export class VaultIO {
     historyDir: string,
     timestamp: string,
     onLocalWrite?: (path: string) => void,
+    expectedHash?: string | null,
   ): Promise<{ restoredPath: string; backupPath?: string }> {
     const target = mode === "copy" ? restoreCopyPath(origPath, timestamp) : normalizePath(origPath);
     let backupPath: string | undefined;
-    if (mode === "overwrite" && await this.adapter.exists(target)) {
+    const previous = expectedHash === undefined && mode === "overwrite" ? await this.contentHash(target) : expectedHash;
+    if (previous && mode === "overwrite") {
       const current = await this.readFile(target);
+      if (await sha256Hex(current) !== previous) throw new Error("恢复期间目标文件发生变化，请重新核对");
       const backupTarget = archivePath(historyDir, `restore-${timestamp}`, target);
       onLocalWrite?.(backupTarget);
       backupPath = await this.archiveFile(historyDir, `restore-${timestamp}`, target, current);
+    }
+    if (await this.contentHash(target) !== (previous ?? null)) {
+      throw new Error("恢复期间目标文件发生变化或副本已存在，请重新核对");
     }
     onLocalWrite?.(target);
     await this.writeFile(target, bytes);

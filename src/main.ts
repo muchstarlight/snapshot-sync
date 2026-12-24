@@ -149,7 +149,8 @@ export default class SnapshotSyncPlugin extends Plugin {
 
   async saveSettings(): Promise<void> {
     this.settingsRevision++;
-    this.settingsTab?.refreshStatus();
+    if (!this.task) this.setStatus("pending", "设置已更新，待同步");
+    else this.settingsTab?.refreshStatus();
     const settings = this.copySettings();
     const refreshing = this.filterSettings !== this.pathFilterSettings() ? this.refreshPathFilter() : undefined;
     if (!settings.enabled) this.clearSyncTimers();
@@ -186,8 +187,8 @@ export default class SnapshotSyncPlugin extends Plugin {
     const paths = [normalizePath(file.path)];
     if (oldPath !== undefined) paths.push(normalizePath(oldPath));
     for (const path of paths) this.vaultIO.invalidate(path);
-    if (paths.length === 1 && this.suppressedPaths.delete(paths[0])) return;
     if (paths.includes(".syncignore")) void this.refreshPathFilter();
+    if (paths.length === 1 && this.suppressedPaths.delete(paths[0])) return;
     if (!this.settings.enabled || !paths.some(path => !this.suppressedPaths.has(path) &&
       (path === ".syncignore" || !this.pathFilter.shouldSkipPath(file instanceof TFolder ? `${path}/` : path)))) return;
     this.dirty = true;

@@ -1,3 +1,4 @@
+import SnapshotSyncPlugin from "../src/main";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { SyncEngine, SyncCancelledError } from "../src/engine";
@@ -275,4 +276,49 @@ test("a legacy baseline migrates only when the head is known", async () => {
   await assert.rejects(local.engine(b, other).sync(), /同步来源/);
   assert.equal((await local.engine(remote).sync()).changed, false);
   assert.equal((await local.io.loadState()).sourceId, await sourceIdentity(settings));
+});
+
+test("an active restore excludes sync, cleanup, and a second restore", async () => {
+  const plugin = new SnapshotSyncPlugin();
+  plugin.settings = { ...settings };
+  plugin.ribbon = { setAttribute() {} };
+  await plugin.runRestore(async () => {
+    await plugin.syncNow();
+    await plugin.cleanCloudStorage();
+    await assert.rejects(plugin.runRestore(async () => {}), /当前任务/);
+    assert.equal(plugin.syncStatus.state, "syncing");
+  });
+  await assert.rejects(plugin.runRestore(async () => { throw new Error("failed"); }), /failed/);
+  await plugin.runRestore(async () => {});
+  assert.equal(plugin.syncStatus.state, "idle");
+});
+
+test("single-file restore does not overwrite an edit made while downloading", async () => {
+  const remote = cloud();
+  await vault({ "one.md": "old" }).engine(remote).sync();
+  const local = vault({ "one.md": "new" });
+  const engine = local.engine(remote);
+  const [snapshot] = await engine.listCloudSnapshots();
+  const get = remote.getObject.bind(remote);
+  remote.getObject = async key => {
+    if (key.startsWith("objects/")) await local.adapter.write("one.md", "edited");
+    return get(key);
+  };
+  await assert.rejects(engine.restoreSnapshotFile(snapshot.files[0], "overwrite"), /恢复期间/);
+  assert.equal(await local.adapter.read("one.md"), "edited");
+});
+
+test("garbage collection rejects incomplete chunk listings before deleting history", async () => {
+  const remote = cloud();
+  const a = vault({ "one.md": "v1" });
+  const engine = a.engine(remote, { ...settings, gcKeepSnapshots: 1 });
+  await engine.sync();
+  await a.adapter.write("one.md", "version 2");
+  await engine.sync();
+  const list = remote.listObjects.bind(remote);
+  remote.listObjects = prefix => prefix === "objects/" ? [] : list(prefix);
+  await assert.rejects(engine.gc(), /列表不完整/);
+  assert.equal((await list("indexes/")).length, 2);
+  remote.listObjects = list;
+  assert.equal((await engine.gc()).deletedIndexes, 1);
 });

@@ -432,6 +432,7 @@ export class HistoryModal extends Modal {
   private async restoreLocalEntry(entry: LocalHistoryEntry, mode: "overwrite" | "copy"): Promise<void> {
     await this.runAction(() => this.plugin.runRestore(async () => {
       const vaultIO = this.plugin.getVaultIO();
+      const original = mode === "overwrite" ? await vaultIO.contentHash(entry.originalPath) : undefined;
       const bytes = await vaultIO.readFile(entry.archivePath);
       const d = new Date();
       const pad = (n: number) => String(n).padStart(2, "0");
@@ -443,6 +444,7 @@ export class HistoryModal extends Modal {
         this.plugin.settings.historyDir,
         ts,
         path => this.plugin.suppressLocalWrite(path),
+        original,
       );
       this.plugin.markLocalDirty();
       this.localEntries = null;
